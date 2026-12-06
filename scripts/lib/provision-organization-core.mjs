@@ -9,6 +9,7 @@
 //   subcategories may carry `component: { type, props }` to host a registered component in their starter panel
 //   panelPerSubcategory?: { slug, note?: {es,en} }, // seed one published starter panel per subcategory (navigation lists only subcategories with a panel)
 //   landing: { mode: "STANDARD" | "PANEL" | "NONE" }, // PANEL needs `panelSlug: [category, subcategory, panel]`
+//   groups?: [{ name, description?, permissions?: string[] }], // authorization groups; declared permissions are converged (re-granted); extra grants are left alone, never revoked here
 //   categories: [{ slug, name: {es,en}, icon?, color?, subcategories?: [{ slug, name: {es,en}, icon? }] }],
 // }
 // Re-running changes nothing that already matches and converges the declared entries back to the definition. Matched by slug, never deleted here
@@ -121,6 +122,23 @@ export async function reconcileOrganization(call, definition, log = () => {}) {
     if (current.mode !== definition.landing.mode || (current.defaultPanelId ?? null) !== defaultPanelId || !same(current.rules.map(({ order: _o, ...rule }) => rule), wantedRules)) {
       await call("PUT", `${base}/landing`, { mode: definition.landing.mode, defaultPanelId, rules: wantedRules, expectedUpdatedAt: current.updatedAt });
       summary.landingUpdated = true;
+    }
+  }
+  if (definition.groups) {
+    Object.assign(summary, { groupsCreated: 0, groupPermissionsGranted: 0 });
+    const existing = (await call("GET", `${base}/groups`)).json;
+    for (const wantedGroup of definition.groups) {
+      let group = existing.find((item) => item.name === wantedGroup.name);
+      if (!group) {
+        group = { ...(await call("POST", `${base}/groups`, { name: wantedGroup.name, description: wantedGroup.description ?? null })).json, permissions: [] };
+        summary.groupsCreated += 1;
+      }
+      // Extra grants an administrator added are left alone: revoking is a human decision.
+      for (const permission of wantedGroup.permissions ?? []) {
+        if (group.permissions.includes(permission)) continue;
+        await call("POST", `${base}/groups/${group.id}/permissions`, { permission });
+        summary.groupPermissionsGranted += 1;
+      }
     }
   }
   return { organizationId: organization.id, ...summary };

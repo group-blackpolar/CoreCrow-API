@@ -56,9 +56,11 @@ test("small-cell suppression: whole cohort below the minimum, 1..4 cells, comple
   assert.deepEqual(suppressCounts(counts(5, 0, 0, 0)), { ACTIVE: 5, OUTDATED: 0, REVOKED: 0, NONE: 0 }, "exactly the minimum is published");
 });
 
-test("permissions: five consents.* in the registry; OWNER and ADMIN hold them, MEMBER, VIEWER and BILLING_ADMIN do not", () => {
+test("permissions: five consents.* in the registry; OWNER holds all, ADMIN only documents.read (CR-1), MEMBER, VIEWER and BILLING_ADMIN none", () => {
   assert.deepEqual(consentPermissions, ["consents.documents.read", "consents.documents.manage", "consents.documents.publish", "consents.status.read", "consents.summary.read"]);
-  for (const role of ["OWNER", "ADMIN"]) for (const permission of consentPermissions) assert.ok(effectivePermissions(role).includes(permission), `${role} ${permission}`);
+  for (const permission of consentPermissions) assert.ok(effectivePermissions("OWNER").includes(permission), `OWNER ${permission}`);
+  assert.deepEqual(effectivePermissions("ADMIN").filter((p) => p.startsWith("consents.")), ["consents.documents.read"], "CR-1: ADMIN gets no consent reporting/management by default");
+  assert.ok(effectivePermissions("ADMIN", ["consents.status.read"]).includes("consents.status.read"), "…but an explicit grant works");
   for (const role of ["MEMBER", "VIEWER", "BILLING_ADMIN", "UNKNOWN"]) assert.deepEqual(effectivePermissions(role).filter((p) => p.startsWith("consents.")), [], role);
   assert.deepEqual(effectivePermissions("MEMBER", ["consents.status.read"]).filter((p) => p.startsWith("consents.")), ["consents.status.read"], "a group grant adds exactly what it names");
   assert.ok(!consentPermissions.some((p) => /\.(accept|revoke|self)/.test(p)), "own consent is never behind an administrable permission");
