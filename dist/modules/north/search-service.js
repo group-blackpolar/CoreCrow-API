@@ -1,6 +1,7 @@
 import { fail } from "../../shared/errors.js";
 import { transaction } from "../../shared/transaction.js";
-import { hasNorthCapability } from "./authorization.js";
+import { hasNorthCapability } from "../authorization/north-capabilities.js";
+import { tenantAccess } from "../authorization/tenant-access.js";
 import { northPanelAudienceAllows } from "./audience.js";
 function strings(value, output = []) {
     if (typeof value === "string")
@@ -22,6 +23,8 @@ export const northSearch = {
             const platformAccess = await hasNorthCapability(tx, userId, "north.content.manage_all_tenants", { organizationId, scope: "ORGANIZATION" });
             if (!membership && !platformAccess)
                 fail(404, "NOT_FOUND", "Organization not found");
+            if (membership)
+                await tenantAccess.admit(tx, organizationId, userId);
             if (query.categoryId && !(await tx.northCategory.findFirst({ where: { id: query.categoryId, organizationId } })))
                 fail(404, "NOT_FOUND", "Category not found");
             const needle = query.query.trim().toLocaleLowerCase();

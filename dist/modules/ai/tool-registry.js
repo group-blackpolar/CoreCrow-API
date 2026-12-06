@@ -4,8 +4,13 @@ import { authorizeAI } from "./authorization.js";
 import { tenants } from "../tenancy/service.js";
 import { identities } from "../identity/repository.js";
 import { fail } from "../../shared/errors.js";
+import { northAITools } from "./north-tools.js";
 export function aiUserProfile(user) {
     return { id: user.id, email: user.email, name: user.name };
+}
+/** The caller's own authorization summary: role and permission names only, never other members' data. */
+export function aiUserPermissions(tenant) {
+    return { role: tenant.member.role, permissions: [...tenant.permissions] };
 }
 export function aiOrganization(organization) {
     return {
@@ -47,6 +52,18 @@ const tools = [
         handler: async (context) => aiOrganizationMembers(await tenants.members(context.userId, context.organizationId)),
     },
     {
+        name: "user.permissions",
+        description: "Read the authenticated user's own role and effective permissions in the active organization. Use it before explaining what the user can or cannot do.",
+        application: "north",
+        risk: "read",
+        requiredPermissions: ["organization.read"],
+        input: noInput,
+        handler: async (context) => {
+            const tenant = await authorizeAI(context.userId, context.organizationId, ["organization.read"]);
+            return aiUserPermissions(tenant);
+        },
+    },
+    {
         name: "user.me",
         description: "Read the authenticated user's non-secret identity profile.",
         application: "north",
@@ -65,7 +82,7 @@ const tools = [
 export class AIToolRegistry {
     registered;
     authorizer;
-    constructor(registered = tools, authorizer = authorizeAI) {
+    constructor(registered = [...tools, ...northAITools], authorizer = authorizeAI) {
         this.registered = registered;
         this.authorizer = authorizer;
     }
@@ -93,6 +110,22 @@ export class AIToolRegistry {
             fail(409, "AI_CONFIRMATION_REQUIRED", "AI mutation requires confirmation");
         await this.authorizer(context.userId, context.organizationId, tool.requiredPermissions);
         return { tool, result: await tool.handler(context, parsed.data) };
+    }
+    /**
+     * Validates a mutation the model wants to make and returns what to show the user. It performs NO change: the action runs only
+     * after the user confirms it, and is authorized again at that moment.
+     */
+    async propose(context, name, rawInput) {
+        const available = await this.available(context);
+        const tool = available.find((candidate) => candidate.name === name);
+        if (!tool || tool.risk !== "mutation")
+            fail(422, "AI_TOOL_UNAVAILABLE", "AI tool is unavailable");
+        const parsed = tool.input.safeParse(rawInput);
+        if (!parsed.success)
+            fail(422, "AI_INVALID_TOOL_CALL", "AI tool arguments are invalid");
+        await this.authorizer(context.userId, context.organizationId, tool.requiredPermissions);
+        await tool.precheck?.(context, parsed.data);
+        return { tool, input: parsed.data, summary: tool.summarize?.(parsed.data) ?? tool.name };
     }
     find(name) { return this.registered.find((tool) => tool.name === name); }
 }

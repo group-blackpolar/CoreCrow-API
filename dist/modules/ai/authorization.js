@@ -1,4 +1,5 @@
 import { resolvePermissions } from "../authorization/service.js";
+import { tenantAccess } from "../authorization/tenant-access.js";
 import { fail } from "../../shared/errors.js";
 import { transaction } from "../../shared/transaction.js";
 /** AI tenant authorization is intentionally membership-first and never reads global roles or platform grants. */
@@ -6,8 +7,7 @@ export async function resolveAITenantContextIn(tx, userId, organizationId) {
     const organization = await tx.organization.findUnique({ where: { id: organizationId } });
     if (!organization)
         fail(404, "NOT_FOUND", "Organization not found");
-    if (organization.status !== "ACTIVE")
-        fail(409, "ORGANIZATION_INACTIVE", "Organization is not active");
+    tenantAccess.requireActive(organization);
     const resolved = await resolvePermissions(tx, userId, organizationId);
     return { organization, ...resolved };
 }

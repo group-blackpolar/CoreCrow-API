@@ -4,6 +4,7 @@ import { prisma } from "./database.js";
 import { sendIdentityMail } from "../modules/security/mail.js";
 import { issueEmailVerificationCode } from "../modules/identity/email-verification-service.js";
 import { auditRepository } from "../modules/audit/repository.js";
+import { admitSession } from "../modules/security-access/enforcement.js";
 import { openAPI } from "better-auth/plugins";
 export const trustedOrigins = (process.env.TRUSTED_ORIGINS ?? "http://localhost:3000,http://localhost:3001")
     .split(",")
@@ -22,8 +23,9 @@ export const auth = betterAuth({
     plugins: [openAPI({ disableDefaultReference: true })],
     logger: { disabled: true },
     session: {
-        expiresIn: 60 * 60 * 12,
-        disableSessionRefresh: true,
+        // Sliding window: 7 days of inactivity ends a session; activity extends it at most once per hour.
+        expiresIn: 60 * 60 * 24 * 7,
+        updateAge: 60 * 60,
         cookieCache: { enabled: false },
     },
     emailAndPassword: {
@@ -116,6 +118,8 @@ export const auth = betterAuth({
                         action: "identity.session.create",
                         targetId: session.id,
                     });
+                    // Security & access admission. ponytail: fails open on an unexpected error so a bug cannot lock everyone out; denials are explicit.
+                    await admitSession(session, { registerDevice: true }).catch(() => undefined);
                 },
             },
             delete: {

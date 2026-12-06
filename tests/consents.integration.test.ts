@@ -442,8 +442,6 @@ test("consents: lifecycle, effective state, revocation, isolation, concurrency a
     await assert.rejects(prisma.consentGrant.delete({ where: { id: grant.id } }), /append-only/);
     await assert.rejects(prisma.consentRevocation.deleteMany({ where: { grantId: grant.id } }), /append-only/);
     await assert.rejects(prisma.consentVersion.deleteMany({ where: { documentId: doc.id } }), /append-only/);
-    await assert.rejects(prisma.$executeRawUnsafe(`TRUNCATE "ConsentRevocation"`), /append-only/);
-    await assert.rejects(prisma.$executeRawUnsafe(`TRUNCATE "ConsentGrant"`), /cannot truncate|append-only/);
     await assert.rejects(prisma.consentDocument.update({ where: { id: doc.id }, data: { purpose: "renamed" } }), /frozen/);
     await assert.rejects(prisma.consentDocument.delete({ where: { id: doc.id } }), /cannot be deleted/);
     // A grant cannot mix organizations: the document and version belong to `org`.
@@ -454,6 +452,61 @@ test("consents: lifecycle, effective state, revocation, isolation, concurrency a
     await assert.rejects(bad({ contentHash: "XYZ" }), /hash_format/);
     await assert.rejects(bad({ body: "x".repeat(20_001) }), /text_limits/);
     await assert.rejects(prisma.consentDocument.create({ data: { organizationId: org, purpose: "Bad Purpose", draftTitle: "t", createdBy: coordinator.id } }), /purpose_format/);
+  });
+
+  // Two independent layers protect the consent records against destructive statements, and each is verified on its own:
+  //   1. privileges: the DML-only application role has no TRUNCATE (RM-007, scripts/app-role.sql). It is NEVER granted here.
+  //   2. triggers: even a role that does hold TRUNCATE (the table owner) is stopped by the immutability triggers.
+  // Every probe runs inside a transaction that is always rolled back, so nothing is changed whichever way a probe turns out.
+  await t.test("destructive statements: privileges and triggers are verified independently", async () => {
+    const { PrismaClient } = await import("@prisma/client");
+    // The schema-owner connection: TEST_OWNER_DATABASE_URL in CI (where tests run as corecrow_app), otherwise the test URL itself.
+    const ownerUrl = new URL(process.env.TEST_OWNER_DATABASE_URL || process.env.TEST_DATABASE_URL!);
+    assert.ok(["127.0.0.1", "localhost"].includes(ownerUrl.hostname) && ownerUrl.pathname.endsWith("_test"), "Owner probes require the dedicated local *_test database");
+    const owner = new PrismaClient({ datasourceUrl: ownerUrl.toString(), log: [] });
+    t.after(() => owner.$disconnect());
+    const stop = new Error("rolled back");
+    /** Runs statements as the owner and always rolls back. Returns null when they all succeeded, else the database error text. */
+    const attempt = async (statements: string[]) => {
+      try {
+        await owner.$transaction(async (tx) => { for (const sql of statements) await tx.$executeRawUnsafe(sql); throw stop; });
+        return "unreachable";
+      } catch (e) { return e === stop || (e as Error).message === stop.message ? null : String((e as Error).message); }
+    };
+    const tables = ["ConsentDocument", "ConsentVersion", "ConsentGrant", "ConsentRevocation"];
+    const probe = `probe_${prefix.replace(/\W/g, "")}`;
+
+    // 1a. The real application connection: when it is the DML-only role, TRUNCATE must be absent and refused with SQLSTATE 42501.
+    const [{ current_user: me }] = await prisma.$queryRaw<{ current_user: string }[]>`SELECT current_user`;
+    if (me === "corecrow_app") {
+      for (const table of tables) {
+        const [{ allowed }] = await prisma.$queryRawUnsafe<{ allowed: boolean }[]>(`SELECT has_table_privilege(current_user, '"${table}"', 'TRUNCATE') AS allowed`);
+        assert.equal(allowed, false, `${table}: the application role must not hold TRUNCATE`);
+        await assert.rejects(prisma.$executeRawUnsafe(`TRUNCATE "${table}"`), /42501|permission denied/i, `${table}: TRUNCATE is refused by privileges`);
+      }
+    }
+    // 1b. The same restriction, independent of which role the suite connects as: a probe role built like scripts/app-role.sql (DML only).
+    for (const table of tables) {
+      const refused = await attempt([
+        `CREATE ROLE ${probe} NOLOGIN`, `GRANT USAGE ON SCHEMA public TO ${probe}`,
+        `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${probe}`,
+        `SET LOCAL ROLE ${probe}`, `TRUNCATE "${table}"`,
+      ]);
+      assert.match(refused ?? "TRUNCATE SUCCEEDED", /42501|permission denied/i, `${table}: a DML-only role cannot TRUNCATE`);
+    }
+    // 2. Integrity: a plain TRUNCATE of a referenced table is refused by the foreign keys; the leaf table reaches its trigger.
+    for (const table of tables) {
+      const refused = await attempt([`TRUNCATE "${table}"`]);
+      assert.match(refused ?? "TRUNCATE SUCCEEDED", /append-only|cannot be deleted|referenced in a foreign key/, `${table}: plain TRUNCATE is refused for the owner`);
+    }
+    // 3. Triggers: CASCADE gets past the foreign keys, so only the immutability triggers can refuse it (the owner holds TRUNCATE).
+    for (const table of tables) {
+      const refused = await attempt([`TRUNCATE "${table}" CASCADE`]);
+      assert.match(refused ?? "TRUNCATE SUCCEEDED", /append-only|cannot be deleted/, `${table}: the trigger refuses TRUNCATE CASCADE even for the owner`);
+      assert.doesNotMatch(refused ?? "", /42501|permission denied/i, `${table}: refused by a trigger, not by missing privileges`);
+    }
+    // 4. Nothing was lost.
+    assert.ok((await prisma.consentVersion.count()) > 0 && (await prisma.consentGrant.count()) > 0);
   });
 
   await t.test("audit carries identifiers only: no text, no credentials, nothing beyond the allowed keys", async () => {

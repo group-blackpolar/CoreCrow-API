@@ -10,9 +10,14 @@ export const publicUser = {
     passwordChangeRequired: true,
     termsAcceptedAt: true,
     termsVersion: true,
+    createdByOrganizationId: true,
     createdAt: true,
 };
 export const identities = {
+    /** Display identity of several people at once (name, email). */
+    summaries(tx, ids) {
+        return tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, email: true } });
+    },
     get(id) {
         return prisma.user.findUnique({ where: { id }, select: publicUser });
     },
