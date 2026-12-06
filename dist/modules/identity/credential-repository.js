@@ -39,12 +39,15 @@ export const credentials = {
             select: { id: true },
         });
     },
-    configureOperator(tx, userId, adminSecretHash) {
+    configureOperator(tx, userId, adminSecretHash, sealed = null) {
         return tx.user.update({
             where: { id: userId },
             data: {
                 role: "SUPERADMIN",
                 adminSecretHash,
+                // A re-bootstrapped secret always replaces any earlier recoverable copy (null when no key is configured).
+                adminSecretCiphertext: sealed?.ciphertext ?? null,
+                adminSecretEncryptionVersion: sealed?.version ?? null,
                 passwordChangeRequired: true,
             },
             select: publicUser,

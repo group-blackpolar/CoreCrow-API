@@ -1,11 +1,13 @@
 import { isNorthCapability } from "../authorization/policy.js";
-import { hasNorthCapability } from "./authorization.js";
+import { hasNorthCapability } from "../authorization/north-capabilities.js";
+import { tenantAccess } from "../authorization/tenant-access.js";
 export async function northPanelAudienceAllows(tx, userId, panel, categoryId) {
     const membership = await tx.membership.findUnique({
         where: { organizationId_userId: { organizationId: panel.organizationId, userId } },
     });
     if (!membership)
         return false;
+    await tenantAccess.admit(tx, panel.organizationId, userId);
     if (panel.audienceType === "ALL_MEMBERS")
         return true;
     if (panel.audienceType === "ROLES")

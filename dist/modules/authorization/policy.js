@@ -3,6 +3,7 @@ export const permissions = [
     "organization.update",
     "members.read",
     "members.manage",
+    "invitations.read",
     "invitations.manage",
     "groups.read",
     "groups.manage",
@@ -11,27 +12,75 @@ export const permissions = [
     "commerce.read",
     "billing.read",
     "billing.manage",
+    // Documents: tenant-scoped forms/quotes/orders (see ADR 020).
+    "documents.read",
+    "documents.create",
+    "documents.update",
+    "documents.delete",
+    "documents.download",
+    "documents.send",
+    "documents.manage",
+    // Evaluations (ADR 029): authoring, publication, assignment, taking, results.
+    "evaluations.read",
+    "evaluations.create",
+    "evaluations.update",
+    "evaluations.delete",
+    "evaluations.publish",
+    "evaluations.manage",
+    "evaluations.take",
+    "evaluations.results.read",
+    // Consents (ADR 033): document management and consent reporting. A person's own consent (view, accept, revoke) needs no permission: it is
+    // authorized by identity (and membership to accept), so no administrator can grant it for someone else or take the right to revoke away.
+    "consents.documents.read",
+    "consents.documents.manage",
+    "consents.documents.publish",
+    "consents.status.read",
+    "consents.summary.read",
+    // Security & access. Never part of a role's default set (see `grants`): OWNER holds them, everyone else needs an explicit grant.
+    "security.overview.view",
+    "security.devices.view",
+    "security.devices.revoke",
+    "security.sessions.view",
+    "security.sessions.revoke",
+    "security.ips.view",
+    "security.ips.manage",
+    "security.policies.view",
+    "security.policies.manage",
+    "security.alerts.view",
+    "security.alerts.manage",
+    "security.audit.view",
+    "security.notifications.manage",
 ];
 export const northCapabilities = [
     "north.category.read",
     "north.category.create",
     "north.category.update",
     "north.category.archive",
+    "north.category.delete",
     "north.subcategory.read",
     "north.subcategory.create",
     "north.subcategory.update",
     "north.subcategory.archive",
+    "north.subcategory.delete",
     "north.panel.read",
     "north.panel.create",
     "north.panel.update",
     "north.panel.preview",
     "north.panel.publish",
     "north.panel.archive",
+    "north.panel.delete",
     "north.content.read",
     "north.content.update",
     "north.asset.read",
     "north.asset.create",
     "north.asset.delete",
+    "north.data.read",
+    "north.data.query",
+    "north.data.manage",
+    "north.data.permission.manage",
+    "north.data.script.write",
+    "north.data.script.publish",
+    "north.data.script.run",
     "north.permission.read",
     "north.permission.manage",
     "north.template.read",
@@ -57,7 +106,8 @@ export function isNorthCapability(value) {
 }
 const grants = {
     OWNER: permissions,
-    ADMIN: permissions,
+    // ADMIN keeps every pre-existing permission; security.* must be granted explicitly (group or direct grant) by an OWNER.
+    ADMIN: permissions.filter((permission) => !permission.startsWith("security.")),
     BILLING_ADMIN: [
         "organization.read",
         "members.read",
@@ -71,21 +121,34 @@ const grants = {
         "members.read",
         "groups.read",
         "commerce.read",
+        "documents.read",
+        "documents.create",
+        "documents.update",
+        "documents.download",
+        "evaluations.take",
     ],
     VIEWER: [
         "organization.read",
         "members.read",
         "groups.read",
         "commerce.read",
+        "documents.read",
+        "documents.download",
+        "evaluations.take",
     ],
 };
 const permissionSet = new Set(permissions);
+export const isSecurityPermission = (value) => value.startsWith("security.");
 export function isPermission(value) {
     return permissionSet.has(value);
 }
 export function effectivePermissions(role, groupGrants = [], directGrants = []) {
     const resolved = new Set(role && Object.hasOwn(grants, role) ? grants[role] : []);
-    for (const permission of [...groupGrants, ...directGrants])
+    // security.* is per person: a group grant of it is ignored, so joining a group can never escalate.
+    for (const permission of groupGrants)
+        if (isPermission(permission) && !isSecurityPermission(permission))
+            resolved.add(permission);
+    for (const permission of directGrants)
         if (isPermission(permission))
             resolved.add(permission);
     // Registry order makes resolution stable regardless of query or insertion order.

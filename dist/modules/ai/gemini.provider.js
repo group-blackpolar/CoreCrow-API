@@ -1,9 +1,14 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { DomainError } from "../../shared/errors.js";
 function combinedSignal(signal, timeoutMs) {
     const timeout = AbortSignal.timeout(timeoutMs);
     return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
+// Quota errors are not fixed by an immediate retry: back off (1.5s, 3s), aborting early if the run is cancelled.
+const pause = (attempt, signal) => new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1_500 * (attempt + 1));
+    signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+});
 function contents(request) {
     return request.messages.map((message) => {
         if (message.role === "tool") {
@@ -25,9 +30,11 @@ function contents(request) {
             role: message.role === "assistant" ? "model" : "user",
             parts: [
                 ...(message.content ? [{ text: message.content }] : []),
-                ...(message.toolCalls ?? []).map((call) => ({ functionCall: {
-                        id: call.id, name: call.name, args: call.arguments,
-                    } })),
+                ...(message.toolCalls ?? []).map((call) => ({
+                    functionCall: { id: call.id, name: call.name, args: call.arguments },
+                    // Gemini 3 rejects a replayed function call that lost its thought signature.
+                    ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
+                })),
             ],
         };
     });
@@ -36,12 +43,14 @@ function normalized(response) {
     const inputTokens = response.usageMetadata?.promptTokenCount ?? 0;
     const outputTokens = response.usageMetadata?.candidatesTokenCount ?? 0;
     const calls = response.functionCalls ?? [];
+    const signatures = (response.candidates?.[0]?.content?.parts ?? []).filter((part) => part.functionCall).map((part) => part.thoughtSignature);
     return {
         text: response.text ?? "",
         toolCalls: calls.map((call, index) => ({
             id: call.id ?? `gemini-call-${index}`,
             name: call.name ?? "",
             arguments: call.args ?? {},
+            ...(signatures[index] ? { thoughtSignature: signatures[index] } : {}),
         })),
         usage: {
             inputTokens,
@@ -83,6 +92,7 @@ export class GeminiProvider {
             config: {
                 systemInstruction: request.systemInstruction,
                 maxOutputTokens: request.maxOutputTokens,
+                ...(request.thinkingLevel ? { thinkingConfig: { thinkingLevel: ThinkingLevel[request.thinkingLevel.toUpperCase()] } } : {}),
                 abortSignal: combinedSignal(signal, this.timeoutMs),
                 httpOptions: { timeout: this.timeoutMs },
                 ...(request.tools.length ? { tools: [{
@@ -102,8 +112,10 @@ export class GeminiProvider {
             }
             catch (error) {
                 const mapped = providerError(error);
-                if (attempt < 1 && ["AI_PROVIDER_RATE_LIMITED", "AI_PROVIDER_UNAVAILABLE"].includes(mapped.code))
+                if (attempt < 2 && !signal?.aborted && ["AI_PROVIDER_RATE_LIMITED", "AI_PROVIDER_UNAVAILABLE"].includes(mapped.code)) {
+                    await pause(attempt, signal);
                     continue;
+                }
                 throw mapped;
             }
         }
@@ -137,8 +149,10 @@ export class GeminiProvider {
             }
             catch (error) {
                 const mapped = providerError(error);
-                if (!emitted && attempt < 1 && ["AI_PROVIDER_RATE_LIMITED", "AI_PROVIDER_UNAVAILABLE"].includes(mapped.code))
+                if (!emitted && attempt < 2 && !signal?.aborted && ["AI_PROVIDER_RATE_LIMITED", "AI_PROVIDER_UNAVAILABLE"].includes(mapped.code)) {
+                    await pause(attempt, signal);
                     continue;
+                }
                 throw mapped;
             }
         }

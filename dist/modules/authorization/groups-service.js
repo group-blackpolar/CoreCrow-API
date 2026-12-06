@@ -1,4 +1,5 @@
-import { authorize, resolvePermissions } from "./service.js";
+import { isSecurityPermission } from "./policy.js";
+import { assertHoldsSecurity, authorize, resolvePermissions } from "./service.js";
 import { groupsRepository as groups } from "./groups-repository.js";
 import { tenantRepository as tenants } from "../tenancy/repository.js";
 import { auditRepository as audit } from "../audit/repository.js";
@@ -119,6 +120,8 @@ export const authorizationGroups = {
     grantGroup(userId, organizationId, groupId, permission) {
         return transaction(async (tx) => {
             await authorize(tx, userId, organizationId, "permissions.manage");
+            if (isSecurityPermission(permission))
+                fail(422, "SECURITY_PERMISSION_DIRECT_ONLY", "Security permissions are granted to people, not groups");
             await requireGroup(tx, organizationId, groupId);
             const grant = await groups.grantGroup(tx, organizationId, groupId, permission);
             await audit.append(tx, {
@@ -155,18 +158,26 @@ export const authorizationGroups = {
             return grants.map((grant) => grant.permission);
         });
     },
-    grantDirect(userId, organizationId, targetUserId, permission) {
+    directDetails(userId, organizationId, targetUserId) {
         return transaction(async (tx) => {
             await authorize(tx, userId, organizationId, "permissions.manage");
             const membership = await requireMembership(tx, organizationId, targetUserId);
-            const grant = await groups.grantDirect(tx, organizationId, membership.id, permission);
+            return groups.directGrantDetails(tx, organizationId, membership.id);
+        });
+    },
+    grantDirect(userId, organizationId, targetUserId, permission, expiresAt) {
+        return transaction(async (tx) => {
+            await authorize(tx, userId, organizationId, "permissions.manage");
+            await assertHoldsSecurity(tx, userId, organizationId, [permission]);
+            const membership = await requireMembership(tx, organizationId, targetUserId);
+            const grant = await groups.grantDirect(tx, organizationId, membership.id, permission, { expiresAt: expiresAt ?? null, grantedBy: userId });
             await audit.append(tx, {
                 actorId: userId,
                 organizationId,
                 action: "authorization.member.permission.grant",
                 targetType: "membership",
                 targetId: membership.id,
-                metadata: { permission },
+                metadata: { permission, expiresAt: expiresAt?.toISOString() ?? null },
             });
             return grant;
         });
