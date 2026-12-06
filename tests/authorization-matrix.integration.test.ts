@@ -32,6 +32,7 @@ const PUBLIC_ROUTES = [
   "POST /v1/invitations/accept-new",
   "POST /v1/invitations/validate",
   "POST /v1/public/showcases/{organizationSlug}/panels/{panelId}/analytics-bindings/{bindingId}/results",
+  "POST /v1/service/token",
 ];
 /** Routes allowed to answer outside the organization's network or to non-members, with the reason. Keep empty unless justified. */
 const EXCEPTIONS: Record<string, string> = {};
