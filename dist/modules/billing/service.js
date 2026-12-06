@@ -7,8 +7,7 @@ import { billingRepository as repo } from "./repository.js";
 const BASE_PRICE_MINOR = 1400;
 const MEMBER_PRICE_MINOR = 500;
 async function estimate(tx, organizationId) {
-    // Callers have already authorized the actor for this organization, so creating the default profile is safe.
-    const profile = await repo.profile(tx, organizationId) ?? (await repo.ensureProfile(tx, organizationId), await repo.profile(tx, organizationId));
+    const profile = await repo.profile(tx, organizationId);
     if (!profile)
         fail(404, "BILLING_PROFILE_NOT_FOUND", "Billing profile not found");
     const { organization, ...publicProfile } = profile;
@@ -39,7 +38,9 @@ export const billing = {
     updateEmail(actorId, organizationId, billingEmail) {
         return transaction(async (tx) => {
             await authorize(tx, actorId, organizationId, "billing.manage");
-            const current = await repo.ensureProfile(tx, organizationId);
+            const current = await repo.profile(tx, organizationId);
+            if (!current)
+                fail(404, "BILLING_PROFILE_NOT_FOUND", "Billing profile not found");
             await repo.updateEmail(tx, organizationId, billingEmail?.trim().toLowerCase() ?? null);
             await audit.append(tx, {
                 actorId,
@@ -55,7 +56,9 @@ export const billing = {
     async setStatus(actorId, organizationId, status) {
         await requireOperator(actorId, true);
         return transaction(async (tx) => {
-            const current = await repo.ensureProfile(tx, organizationId);
+            const current = await repo.profile(tx, organizationId);
+            if (!current)
+                fail(404, "BILLING_PROFILE_NOT_FOUND", "Billing profile not found");
             await repo.updateStatus(tx, organizationId, status);
             await audit.append(tx, {
                 actorId,
@@ -83,7 +86,8 @@ export const billing = {
                 groupsCostMinor: 0,
                 organizationCount,
                 billableMemberCount,
-                estimatedMonthlyMinor: estimateMonthlyMinor(organizationCount, billableMemberCount),
+                estimatedMonthlyMinor: organizationCount * BASE_PRICE_MINOR +
+                    billableMemberCount * MEMBER_PRICE_MINOR,
                 byStatusScope: "ALL_PROFILES",
                 byStatus: counts.map((entry) => ({
                     status: entry.status,
@@ -99,10 +103,3 @@ export const billingPolicy = {
     memberPriceMinor: MEMBER_PRICE_MINOR,
     groupsCostMinor: 0,
 };
-/** Single source of truth for the provider-neutral monthly estimate. Both the
- * billing summary and the platform dashboard use it so the formula cannot drift
- * between surfaces. */
-export function estimateMonthlyMinor(organizationCount, billableMemberCount, policy = billingPolicy) {
-    return (organizationCount * policy.basePriceMinor +
-        billableMemberCount * policy.memberPriceMinor);
-}

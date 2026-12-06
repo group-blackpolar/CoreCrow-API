@@ -10,20 +10,6 @@ const transport = process.env.SMTP_URL
         socketTimeout: 10000,
     })
     : undefined;
-/** True when outbound mail is configured; callers report "not configured" instead of pretending to send. */
-export const mailConfigured = () => Boolean(transport && process.env.MAIL_FROM);
-/** Generic transactional mail with attachments (documents). Plain text only: no user content is interpolated into HTML. */
-export async function sendMailWithAttachment(input) {
-    if (!transport || !process.env.MAIL_FROM)
-        throw new Error("Email delivery unavailable");
-    await transport.sendMail({
-        from: process.env.MAIL_FROM,
-        to: input.to,
-        subject: input.subject,
-        text: input.text,
-        attachments: [input.attachment],
-    });
-}
 export async function verifyIdentityMailTransport() {
     if (!transport || !process.env.MAIL_FROM)
         return "not_configured";
@@ -101,7 +87,7 @@ export async function sendOrganizationInvitationMail(to, organizationName, invit
             invitationUrl,
             "",
             `This single-use invitation expires ${expiresAt.toISOString()}.`,
-            "Open the link and press Accept. If you do not have an account yet you will choose your name and a password; no verification code is needed.",
+            "Sign in with this email address and verify it before accepting.",
             "If you were not expecting this invitation, you can ignore this email.",
         ].join("\n"),
         html: `<!doctype html>
@@ -112,7 +98,7 @@ export async function sendOrganizationInvitationMail(to, organizationName, invit
       <tr><td style="padding-top:24px;font-size:28px;line-height:1.2;font-weight:700">Join ${safeOrganizationName}</td></tr>
       <tr><td style="padding-top:14px;color:#bdc7d5;font-size:16px;line-height:1.6">You have been invited to this organization on NORTH.</td></tr>
       <tr><td style="padding:28px 0"><a href="${safeUrl}" style="display:inline-block;background:#f4f7fb;color:#090b10;text-decoration:none;font-weight:700;padding:14px 22px;border-radius:10px">Accept invitation</a></td></tr>
-      <tr><td style="color:#9aa8ba;font-size:14px;line-height:1.6">This link can be used once and expires ${escapeHtml(expiresAt.toISOString())}. If you do not have an account yet you will choose a name and a password; no verification code is needed.</td></tr>
+      <tr><td style="color:#9aa8ba;font-size:14px;line-height:1.6">This link can be used once and expires ${escapeHtml(expiresAt.toISOString())}. Sign in with the invited email address.</td></tr>
       <tr><td style="padding-top:24px;color:#748196;font-size:12px;line-height:1.5">If you were not expecting this invitation, you can safely ignore this email.</td></tr>
     </table>
   </td></tr></table>
@@ -164,10 +150,4 @@ export async function sendContactNotification(to, contact) {
             contact.message || "(No additional context provided)",
         ].join("\n"),
     });
-}
-/** Plain-text security alert for an organization's administrators. `lines` carry no secrets (no tokens, hashes or passwords). */
-export async function sendSecurityAlertMail(to, subject, lines) {
-    if (!transport || !process.env.MAIL_FROM)
-        throw new Error("Email delivery unavailable");
-    await transport.sendMail({ from: process.env.MAIL_FROM, to, subject, text: ["BLACK POLAR — Security & access", "", ...lines].join("\n") });
 }

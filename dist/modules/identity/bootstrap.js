@@ -4,7 +4,6 @@ import { auditRepository } from "../audit/repository.js";
 import { fail } from "../../shared/errors.js";
 import { hashPassword } from "better-auth/crypto";
 import { credentials } from "./credential-repository.js";
-import { encryptAuid } from "./auid-crypto.js";
 export async function bootstrapOperator(email, adminSecret, temporaryPassword) {
     const normalizedEmail = email.trim().toLowerCase();
     const [adminSecretHash, temporaryPasswordHash] = await Promise.all([
@@ -25,9 +24,7 @@ export async function bootstrapOperator(email, adminSecret, temporaryPassword) {
             await credentials.updateCredential(tx, accounts[0].id, temporaryPasswordHash);
         else
             await credentials.createCredential(tx, user.id, temporaryPasswordHash);
-        // Recovery/setup must never be blocked by key management: without AUID_ENCRYPTION_KEY the operator is created
-        // as a legacy (hash-only) AUID and Reveal needs a later Regenerate.
-        await credentials.configureOperator(tx, user.id, adminSecretHash, encryptAuid(user.id, adminSecret));
+        await credentials.configureOperator(tx, user.id, adminSecretHash);
         await credentials.revokeAllSessions(tx, user.id);
         await auditRepository.append(tx, {
             actorId: user.id,

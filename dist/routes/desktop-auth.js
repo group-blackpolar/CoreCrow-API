@@ -1,5 +1,3 @@
-import { networkOf } from "../modules/security-access/device.js";
-import { withRequestContext } from "../shared/request-context.js";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { auth } from "../lib/auth.js";
@@ -102,7 +100,7 @@ export async function desktopAuthRoutes(app) {
         },
     }, async (request) => {
         const { code, verifier } = exchangeBody.parse(request.body);
-        return withRequestContext(request.id, () => desktopIdentity.exchange(code, verifier), undefined, networkOf(request));
+        return desktopIdentity.exchange(code, verifier);
     });
     app.delete("/session", {
         schema: {
