@@ -15,6 +15,18 @@ export const tenantRepository = {
   membershipUsers(tx: Transaction, organizationId: string, ids: string[]) {
     return tx.membership.findMany({ where: { organizationId, id: { in: ids } }, select: { id: true, userId: true } });
   },
+  /** Person ids of an organization's members in a stable order, for consumers that report on the whole membership (ADR 033). */
+  memberUserIds(tx: Transaction, organizationId: string) {
+    return tx.membership.findMany({ where: { organizationId }, orderBy: { userId: "asc" }, select: { userId: true } });
+  },
+  memberUserIdsPage(tx: Transaction, organizationId: string, after: string | undefined, take: number) {
+    return tx.membership.findMany({
+      where: { organizationId, ...(after ? { userId: { gt: after } } : {}) },
+      orderBy: { userId: "asc" },
+      take,
+      select: { userId: true },
+    });
+  },
   organization(tx: Transaction, id: string) {
     return tx.organization.findUnique({ where: { id } });
   },

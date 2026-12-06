@@ -29,6 +29,13 @@ export const permissions = [
   "evaluations.manage",
   "evaluations.take",
   "evaluations.results.read",
+  // Consents (ADR 033): document management and consent reporting. A person's own consent (view, accept, revoke) needs no permission: it is
+  // authorized by identity (and membership to accept), so no administrator can grant it for someone else or take the right to revoke away.
+  "consents.documents.read",
+  "consents.documents.manage",
+  "consents.documents.publish",
+  "consents.status.read",
+  "consents.summary.read",
   // Security & access. Never part of a role's default set (see `grants`): OWNER holds them, everyone else needs an explicit grant.
   "security.overview.view",
   "security.devices.view",

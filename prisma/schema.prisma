@@ -2159,3 +2159,75 @@ model EvaluationResult {
 
   @@index([organizationId, evaluationId])
 }
+
+// ADR 033: organization-scoped consent management. Foreign keys (all composite with organizationId) and the
+// append-only triggers are hand-written in migration 20261206120000_consents, as for the evaluations models.
+enum ConsentDocumentStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+/// One document per purpose and organization. Only the draft is mutable; `purpose` never changes after the first publication.
+model ConsentDocument {
+  id               String                @id @default(cuid())
+  organizationId   String
+  /// Stable slug that consuming modules name in consents.require().
+  purpose          String
+  status           ConsentDocumentStatus @default(ACTIVE)
+  draftTitle       String
+  draftBody        String                @default("")
+  draftRevision    Int                   @default(1)
+  /// The version people are asked to accept; null until the first publication.
+  currentVersionId String?
+  createdBy        String
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+
+  @@unique([organizationId, purpose])
+  @@unique([id, organizationId])
+}
+
+/// Immutable published text. `contentHash` is the SHA-256 of the canonical serialization (ADR 033), not proof that anyone read it.
+model ConsentVersion {
+  id               String   @id @default(cuid())
+  organizationId   String
+  documentId       String
+  version          Int
+  title            String
+  body             String
+  contentHash      String
+  /// Material changes require new acceptance. The first version is always material.
+  materialChange   Boolean
+  materialReason   String
+  publishedBy      String
+  publishedAt      DateTime @default(now())
+
+  @@unique([documentId, version])
+  @@unique([id, documentId, organizationId])
+}
+
+/// Immutable acceptance by the signed-in person of one exact version. `seq` orders a person's grants per document.
+model ConsentGrant {
+  id             String   @id @default(cuid())
+  organizationId String
+  documentId     String
+  versionId      String
+  userId         String
+  seq            Int
+  grantedAt      DateTime @default(now())
+
+  @@unique([organizationId, userId, documentId, seq])
+  @@unique([id, organizationId])
+  @@index([organizationId, documentId])
+  @@index([userId, organizationId, grantedAt])
+}
+
+/// Immutable withdrawal of exactly one grant (grantId is unique).
+model ConsentRevocation {
+  id             String   @id @default(cuid())
+  organizationId String
+  grantId        String   @unique
+  revokedAt      DateTime @default(now())
+
+  @@index([organizationId])
+}
