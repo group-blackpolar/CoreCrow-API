@@ -113,14 +113,6 @@ export const aiRepository = {
         return prisma.aIToolCall.update({ where: { id }, data: { status: "FAILED", errorCode, completedAt: new Date() } });
     },
     addUsage(data) { return prisma.aIUsage.create({ data }); },
-    createAction(data) {
-        return prisma.aIAction.create({ data });
-    },
-    /** Atomic: only one confirmation can ever win, and only while the action is pending and unexpired. */
-    async claimAction(id) {
-        const claimed = await prisma.aIAction.updateMany({ where: { id, status: "PENDING_CONFIRMATION", expiresAt: { gt: new Date() } }, data: { status: "CONFIRMED", confirmedAt: new Date() } });
-        return claimed.count === 1;
-    },
     action(userId, id) {
         return prisma.aIAction.findFirst({ where: { id, userId } });
     },

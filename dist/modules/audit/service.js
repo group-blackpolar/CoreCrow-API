@@ -1,26 +1,18 @@
 import { auditRepository } from "./repository.js";
 import { requireOperator } from "../identity/service.js";
 import { transaction } from "../../shared/transaction.js";
-/** Global platform audit listing.
- *
- * Superadmin-only by decision: audit records span every tenant, so a delegated
- * platform ADMIN must not read them. Tenant-scoped audit remains available
- * through `GET /v1/organizations/{organizationId}/audit` with `audit.read` or
- * `north.audit.read`. Every read is itself audited as `logs.view`. */
 export async function operatorLogs(actorId, query) {
-    await requireOperator(actorId, true);
+    await requireOperator(actorId);
     return transaction(async (tx) => {
-        const rows = await auditRepository.globalList(tx, query);
-        const hasMore = rows.length > query.limit;
-        const items = hasMore ? rows.slice(0, query.limit) : rows;
+        const logs = await auditRepository.globalList(tx, query);
         await auditRepository.append(tx, {
             actorId,
             action: "logs.view",
             targetType: "AuditLog",
         });
         return {
-            items,
-            nextCursor: hasMore ? items.at(-1).id : null,
+            logs,
+            nextCursor: logs.length === query.limit ? logs.at(-1).id : null,
         };
     });
 }
