@@ -8,11 +8,16 @@ import { DomainError } from "../shared/errors.js";
 import { networkOf } from "../modules/security-access/device.js";
 import { withRequestContext, type Inspection } from "../shared/request-context.js";
 import { inspectionFor } from "../modules/authorization/inspection.js";
+import type { ServiceScope } from "../modules/service-auth/scopes.js";
+import { serviceContextOf } from "../modules/service-auth/context.js";
 /**
  * Rate-limit bucket for routes people use in bulk from a shared network (a whole class taking an exam behind one NAT): the signed session cookie when it has the
  * shape of a session, otherwise the IP. A forged cookie only buys a fresh bucket on routes that then answer 401, never access.
  */
-export function sessionBucket(request: { headers: { cookie?: string }; ip: string }) {
+export function sessionBucket(request: { headers: { cookie?: string; "x-delegated-session"?: string | string[] }; ip: string }) {
+  // ADR 034: a delegated person is counted by their handle, not by the shared address of the service that relays them.
+  const handle = request.headers["x-delegated-session"];
+  if (typeof handle === "string" && /^p1ds_[A-Za-z0-9_-]{43}$/.test(handle)) return `h:${createHash("sha256").update(handle).digest("hex").slice(0, 32)}`;
   const found = /(?:^|;\s*)(?:__Secure-)?[A-Za-z0-9._-]*session_token=([A-Za-z0-9%._~+/=-]{20,512})(?:;|$)/.exec(request.headers.cookie ?? "");
   return found ? `s:${createHash("sha256").update(found[1]!).digest("hex").slice(0, 32)}` : `ip:${request.ip}`;
 }
@@ -48,6 +53,8 @@ export function contract<
     rateLimit?: number;
     /** Count the rate limit per session instead of per IP (see sessionBucket). */
     perSession?: boolean;
+    /** ADR 034: opt in to the service channel with this capability. Without it a service token is refused (403) on this route. */
+    service?: { scope: ServiceScope };
     idempotency?: boolean;
     headers?: {
       properties: Record<string, { type: "string"; description?: string; pattern?: string }>;
@@ -66,13 +73,14 @@ export function contract<
   app.route({
     method: options.method,
     url: options.url,
-    config: options.rateLimit
-      ? { rateLimit: { max: options.rateLimit, timeWindow: "1 minute", ...(options.perSession ? { keyGenerator: sessionBucket } : {}) } }
-      : {},
+    config: {
+      ...(options.rateLimit ? { rateLimit: { max: options.rateLimit, timeWindow: "1 minute", ...(options.perSession ? { keyGenerator: sessionBucket } : {}) } } : {}),
+      ...(options.service ? { service: options.service } : {}),
+    },
     schema: {
       tags: [options.tag],
       summary: options.summary,
-      security: options.public ? [] : options.security ?? [{ sessionCookie: [] }],
+      security: options.security ?? (options.public ? [] : options.service ? [{ sessionCookie: [] }, { serviceToken: [], delegatedSession: [] }] : [{ sessionCookie: [] }]),
       ...(options.idempotency || options.headers
         ? {
             headers: {
@@ -113,6 +121,10 @@ export function contract<
         mutating: !["GET", "HEAD", "OPTIONS"].includes(request.method),
         ...(typeof reasonHeader === "string" && reasonHeader.trim() ? { reason: reasonHeader.trim().slice(0, 500) } : {}),
       };
+      // ADR 034: a service that holds `client-ip:assert` may state the person's address; otherwise the transport address stands.
+      const serviceContext = serviceContextOf(request);
+      const network = networkOf(request);
+      if (serviceContext?.clientIp) network.ip = serviceContext.clientIp;
       return withRequestContext(request.id, async () => {
         const user = principalUser;
         const value = await options.run({
@@ -136,7 +148,7 @@ export function contract<
             "The response could not be completed",
           );
         return reply.code(options.status ?? 200).send(parsed.data);
-      }, inspection, networkOf(request), operator);
+      }, inspection, network, operator, serviceContext ? { serviceId: serviceContext.serviceId, serviceSlug: serviceContext.serviceSlug } : undefined);
     },
   });
 }

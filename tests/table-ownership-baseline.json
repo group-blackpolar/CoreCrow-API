@@ -98,7 +98,13 @@
     "ConsentDocument": "consents",
     "ConsentVersion": "consents",
     "ConsentGrant": "consents",
-    "ConsentRevocation": "consents"
+    "ConsentRevocation": "consents",
+    "ServiceIdentity": "service-auth",
+    "ServiceCredential": "service-auth",
+    "ServiceOrganizationGrant": "service-auth",
+    "ServiceAccessToken": "service-auth",
+    "ServiceAssertionJti": "service-auth",
+    "DelegatedSession": "service-auth"
   },
   "exceptions": [
     "ai:NorthCategory",
@@ -122,6 +128,7 @@
     "health:Session",
     "health:User",
     "identity:Session",
+    "service-auth:Session",
     "middlewares:AuditLog",
     "north:AuditLog",
     "north:GroupPermissionGrant",

@@ -12,6 +12,7 @@
     "contracts -> modules/north",
     "contracts -> modules/security",
     "contracts -> modules/security-access",
+    "contracts -> modules/service-auth",
     "dataset-import-worker -> modules/north",
     "lib -> modules/audit",
     "lib -> modules/identity",
@@ -63,9 +64,14 @@
     "modules/platform -> modules/identity",
     "modules/security -> modules/audit",
     "modules/security -> modules/identity",
+    "modules/security -> modules/service-auth",
     "modules/security-access -> modules/audit",
     "modules/security-access -> modules/authorization",
     "modules/security-access -> modules/security",
+    "modules/service-auth -> modules/audit",
+    "modules/service-auth -> modules/authorization",
+    "modules/service-auth -> modules/identity",
+    "modules/service-auth -> modules/tenancy",
     "modules/tenancy -> modules/audit",
     "modules/tenancy -> modules/authorization",
     "modules/tenancy -> modules/documents",
@@ -91,11 +97,13 @@
     "routes -> modules/platform",
     "routes -> modules/security",
     "routes -> modules/security-access",
+    "routes -> modules/service-auth",
     "routes -> modules/tenancy",
     "server -> app.js",
     "server -> modules/ai",
     "server -> modules/business",
     "server -> modules/north",
-    "server -> modules/security-access"
+    "server -> modules/security-access",
+    "server -> modules/service-auth"
   ]
 }

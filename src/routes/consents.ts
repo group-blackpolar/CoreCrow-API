@@ -36,18 +36,18 @@ const counts = z.object(Object.fromEntries(consentStatuses.map((key) => [key, z.
 
 export async function consentRoutes(app: FastifyInstance) {
   // ------------------------------------------------------------------------------------------------- own consent (identity)
-  contract(app, { method: "GET", url: `${base}/me`, tag, summary: "The caller's consent state per offered document (membership required)", params: s.orgParams, response: z.array(myConsent),
+  contract(app, { method: "GET", url: `${base}/me`, tag, summary: "The caller's consent state per offered document (membership required)", service: { scope: "consents:self:read" }, params: s.orgParams, response: z.array(myConsent),
     run: ({ user, params }) => consents.mine(user.id, params.organizationId) });
-  contract(app, { method: "GET", url: `${base}/me/history`, tag, summary: "The caller's own acceptances and revocations, newest first (no membership required: the record belongs to the person)", params: s.orgParams, query: page,
+  contract(app, { method: "GET", url: `${base}/me/history`, tag, summary: "The caller's own acceptances and revocations, newest first (no membership required: the record belongs to the person)", service: { scope: "consents:self:read" }, params: s.orgParams, query: page,
     response: z.object({ items: z.array(z.object({ grantId: s.id, documentId: s.id, purpose: z.string(), version: z.number().int(), grantedAt: s.date, revokedAt: s.date.nullable() })), nextCursor: z.string().nullable() }),
     run: ({ user, params, query }) => consents.history(user.id, params.organizationId, query.limit, query.cursor) });
-  contract(app, { method: "GET", url: `${base}/documents/:documentId/versions/:versionId`, tag, summary: "Text of the offered version, or of one the caller accepted (membership required)",
+  contract(app, { method: "GET", url: `${base}/documents/:documentId/versions/:versionId`, tag, summary: "Text of the offered version, or of one the caller accepted (membership required)", service: { scope: "consents:self:read" },
     params: documentParams.extend({ versionId: s.id }), response: version.omit({ publishedBy: true, materialReason: true }),
     run: async ({ user, params }) => consents.versionText(user.id, params.organizationId, params.documentId, params.versionId) });
-  contract(app, { method: "POST", url: `${base}/documents/:documentId/accept`, tag, summary: "Accept the current version as the caller; repeating a successful accept returns the same grant (created=false)",
+  contract(app, { method: "POST", url: `${base}/documents/:documentId/accept`, tag, summary: "Accept the current version as the caller; repeating a successful accept returns the same grant (created=false)", service: { scope: "consents:self:write" },
     params: documentParams, body: z.object({ versionId: s.id, contentHash: hash }).strict(), response: z.object({ created: z.boolean(), grant }), rateLimit: 30, perSession: true,
     run: ({ user, params, body }) => consents.accept(user.id, params.organizationId, params.documentId, body) });
-  contract(app, { method: "POST", url: `${base}/documents/:documentId/revoke`, tag, summary: "Revoke one named acceptance of the caller; idempotent for that grant, 409 if a newer acceptance exists, 404 if it never existed",
+  contract(app, { method: "POST", url: `${base}/documents/:documentId/revoke`, tag, summary: "Revoke one named acceptance of the caller; idempotent for that grant, 409 if a newer acceptance exists, 404 if it never existed", service: { scope: "consents:self:write" },
     params: documentParams, body: z.object({ grantId: s.id }).strict(), response: myConsent, rateLimit: 30, perSession: true,
     run: ({ user, params, body }) => consents.revoke(user.id, params.organizationId, params.documentId, body.grantId) });
 
