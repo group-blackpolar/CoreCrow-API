@@ -3,10 +3,12 @@ import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
+import { networkOf, deviceCookie } from "./modules/security-access/device.js";
+import { withRequestContext } from "./shared/request-context.js";
+import { parseTrustedProxies } from "./modules/security-access/network.js";
 import swagger from "@fastify/swagger";
 import staticPlugin from "@fastify/static";
 import { fileURLToPath } from "node:url";
-import { isIP } from "node:net";
 import { auth, trustedOrigins } from "./lib/auth.js";
 import { webHeaders } from "./shared/headers.js";
 import { DomainError } from "./shared/errors.js";
@@ -53,11 +55,7 @@ export async function buildApp(options = {}) {
             },
         bodyLimit: 32768,
         ajv: { customOptions: { removeAdditional: false } },
-        trustProxy: process.env.TRUST_PROXY === "loopback"
-            ? "loopback"
-            : process.env.TRUST_PROXY && isIP(process.env.TRUST_PROXY)
-                ? process.env.TRUST_PROXY
-                : false,
+        trustProxy: parseTrustedProxies(process.env.TRUST_PROXY),
     });
     await app.register(cookie);
     await app.register(helmet, {
@@ -75,7 +73,7 @@ export async function buildApp(options = {}) {
     await app.register(cors, {
         origin: trustedOrigins,
         credentials: true,
-        allowedHeaders: ["Content-Type", "Authorization", "Idempotency-Key", "If-Match", "Last-Event-ID", "X-Platform-Inspect", "X-Platform-Inspection-Session"],
+        allowedHeaders: ["Content-Type", "Authorization", "Idempotency-Key", "If-Match", "Last-Event-ID", "X-Platform-Inspect", "X-Platform-Inspection-Session", "X-Platform-Reason"],
         methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     });
     await app.register(rateLimit, { max: 100, timeWindow: "1 minute" });
@@ -179,7 +177,18 @@ export async function buildApp(options = {}) {
             message = status === 429 ? "Too many requests" : "Invalid request";
         }
         if (status >= 500)
-            req.log.error({ requestId: req.id, code }, "Request failed");
+            req.log.error({
+                requestId: req.id,
+                code,
+                method: req.method,
+                route: req.routeOptions?.url,
+                err: {
+                    type: error.name,
+                    code: error.code,
+                    message: error.message,
+                    stack: error.stack,
+                },
+            }, "Request failed");
         return reply
             .code(status)
             .send({ error: { code, message, requestId: req.id, ...details } });
@@ -216,16 +225,17 @@ export async function buildApp(options = {}) {
         telemetry.record(durationMs, reply.statusCode);
     });
     const health = options.health ?? healthService();
-    app.get("/", async (_, reply) => reply
+    app.get("/", { schema: { security: [] } }, async (_, reply) => reply
         .type("text/html")
         .send(healthPage(await health(), telemetry.summary("24h"))));
-    app.get("/health", async (_, reply) => reply
+    app.get("/health", { schema: { security: [] } }, async (_, reply) => reply
         .type("text/html")
         .send(healthPage(await health(), telemetry.summary("24h"))));
     const healthResponse = zodToJsonSchema(healthSchema, { target: "openApi3" });
     app.get("/v1/health", {
         schema: {
             tags: ["Health"],
+            security: [],
             summary: "Dependency readiness and process uptime",
             response: { 200: healthResponse, 503: healthResponse },
         },
@@ -237,6 +247,7 @@ export async function buildApp(options = {}) {
         config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
         schema: {
             tags: ["Health"],
+            security: [],
             summary: "Sanitized aggregate process traffic for the public status page",
             querystring: zodToJsonSchema(statusSummaryQuery, {
                 target: "openApi3",
@@ -252,6 +263,7 @@ export async function buildApp(options = {}) {
     app.get("/v1/live", {
         schema: {
             tags: ["Health"],
+            security: [],
             summary: "Process liveness (no dependency check)",
             response: {
                 200: {
@@ -265,7 +277,7 @@ export async function buildApp(options = {}) {
             },
         },
     }, async () => ({ status: "alive", apiVersion: "v1" }));
-    app.get("/v1/openapi.json", async () => app.swagger());
+    app.get("/v1/openapi.json", { schema: { security: [] } }, async () => app.swagger());
     const authHandler = async (request, reply) => {
         let requestPath = request.url;
         // Keep the Google Cloud callback already provisioned for Black Polar while
@@ -293,13 +305,14 @@ export async function buildApp(options = {}) {
         // Derive the auth limiter address only from Fastify's configured proxy trust.
         headers.set("x-forwarded-for", request.ip);
         headers.set("x-real-ip", request.ip);
-        const response = await auth.handler(new Request(new URL(requestPath, process.env.BETTER_AUTH_URL ?? "http://localhost:4000"), {
+        const network = networkOf(request);
+        const response = await withRequestContext(request.id, () => auth.handler(new Request(new URL(requestPath, process.env.BETTER_AUTH_URL ?? "http://localhost:4000"), {
             method: request.method,
             headers,
             ...(request.method !== "GET" && request.method !== "HEAD"
                 ? { body: JSON.stringify(request.body) }
                 : {}),
-        }));
+        })), undefined, network);
         if (response.ok &&
             request.method === "POST" &&
             requestPath.split("?")[0] === "/v1/auth/sign-up/email") {
@@ -307,12 +320,17 @@ export async function buildApp(options = {}) {
             if (typeof email === "string")
                 await issueEmailVerificationCode(email);
         }
+        const denied = network.outcome.denied;
+        if (denied)
+            return reply.code(denied.status).send({ error: { code: denied.code, message: denied.message, requestId: request.id } });
         reply.code(response.status);
         response.headers.forEach((value, key) => {
             if (key !== "set-cookie")
                 reply.header(key, value);
         });
         const cookies = response.headers.getSetCookie();
+        if (network.outcome.issueDeviceToken)
+            cookies.push(deviceCookie(network.outcome.issueDeviceToken));
         if (cookies.length)
             reply.header("set-cookie", cookies);
         return reply.send(await response.text());

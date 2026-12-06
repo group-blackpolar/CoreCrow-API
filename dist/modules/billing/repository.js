@@ -5,6 +5,10 @@ export const billingRepository = {
             include: { organization: { select: { status: true } } },
         });
     },
+    /** Organizations created outside the normal flow (provisioning scripts, seeds) may lack a profile: create the defaults once. */
+    ensureProfile(tx, organizationId) {
+        return tx.organizationBillingProfile.upsert({ where: { organizationId }, create: { organizationId }, update: {} });
+    },
     billableMembers(tx, organizationId) {
         return tx.membership.count({
             where: { organizationId, user: { status: "ACTIVE" } },

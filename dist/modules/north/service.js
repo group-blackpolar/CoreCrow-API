@@ -1,14 +1,17 @@
 import { Prisma } from "../../lib/database.js";
+import { currentInspection } from "../../shared/request-context.js";
 import { transaction } from "../../shared/transaction.js";
 import { fail } from "../../shared/errors.js";
 import { auditRepository as audit } from "../audit/repository.js";
 import { isNorthCapability } from "../authorization/policy.js";
-import { authorizeNorth, hasNorthCapability, requireGrantAuthority } from "./authorization.js";
+import { authorizeNorth, hasNorthCapability, requireGrantAuthority } from "../authorization/north-capabilities.js";
+import { tenantAccess } from "../authorization/tenant-access.js";
 import { northRepository as repo } from "./repository.js";
 import { validateNorthSlug } from "./slug.js";
 import { cloneNorthPanelContent, northContent } from "./content-service.js";
 import { northPanelAudienceAllows } from "./audience.js";
 import { northResourceLimits } from "./limits.js";
+import { authorizeDataset } from "./data/authorization.js";
 function slugOf(value, system = false) {
     const result = validateNorthSlug(value, system);
     if (result.error)
@@ -20,36 +23,36 @@ function conflict(error) {
         fail(409, "NORTH_SLUG_TAKEN", "Slug or grant is already in use");
     throw error;
 }
-const label = (value) => ({ es: value, en: value });
+const label = (en, es = en) => ({ es, en });
 export async function bootstrapNorthOrganization(tx, organizationId) {
     const homeCategory = await tx.northCategory.upsert({
         where: { organizationId_slug: { organizationId, slug: "home" } },
-        create: { organizationId, scope: "ORGANIZATION", resourceKind: "SYSTEM", categoryClass: "SYSTEM", name: label("Home"), slug: "home", order: 0 },
+        create: { organizationId, scope: "ORGANIZATION", resourceKind: "SYSTEM", categoryClass: "SYSTEM", name: label("Home", "Inicio"), slug: "home", order: 0 },
         update: {},
     });
     const homeSubcategory = await tx.northSubcategory.upsert({
         where: { categoryId_slug: { categoryId: homeCategory.id, slug: "overview" } },
-        create: { organizationId, categoryId: homeCategory.id, resourceKind: "SYSTEM", name: label("Overview"), slug: "overview", order: 0 },
+        create: { organizationId, categoryId: homeCategory.id, resourceKind: "SYSTEM", name: label("Overview", "Resumen"), slug: "overview", order: 0 },
         update: {},
     });
     const homePanel = await tx.northPanel.upsert({
         where: { subcategoryId_slug: { subcategoryId: homeSubcategory.id, slug: "home" } },
-        create: { organizationId, subcategoryId: homeSubcategory.id, resourceKind: "SYSTEM", name: label("Home"), slug: "home", status: "PUBLISHED", order: 0 },
+        create: { organizationId, subcategoryId: homeSubcategory.id, resourceKind: "SYSTEM", name: label("Home", "Inicio"), slug: "home", status: "PUBLISHED", order: 0 },
         update: {},
     });
     const adminCategory = await tx.northCategory.upsert({
         where: { organizationId_slug: { organizationId, slug: "admin" } },
-        create: { organizationId, scope: "ORGANIZATION", resourceKind: "SYSTEM", categoryClass: "SYSTEM", name: label("Administration"), slug: "admin", order: 1000 },
+        create: { organizationId, scope: "ORGANIZATION", resourceKind: "SYSTEM", categoryClass: "SYSTEM", name: label("Administration", "Administración"), slug: "admin", order: 1000 },
         update: {},
     });
     const adminSubcategory = await tx.northSubcategory.upsert({
         where: { categoryId_slug: { categoryId: adminCategory.id, slug: "settings" } },
-        create: { organizationId, categoryId: adminCategory.id, resourceKind: "SYSTEM", name: label("Settings"), slug: "settings", order: 0 },
+        create: { organizationId, categoryId: adminCategory.id, resourceKind: "SYSTEM", name: label("Settings", "Configuración"), slug: "settings", order: 0 },
         update: {},
     });
     const adminPanel = await tx.northPanel.upsert({
         where: { subcategoryId_slug: { subcategoryId: adminSubcategory.id, slug: "administration" } },
-        create: { organizationId, subcategoryId: adminSubcategory.id, resourceKind: "SYSTEM", name: label("Administration"), slug: "administration", status: "PUBLISHED", order: 0, audienceType: "ROLES" },
+        create: { organizationId, subcategoryId: adminSubcategory.id, resourceKind: "SYSTEM", name: label("Administration", "Administración"), slug: "administration", status: "PUBLISHED", order: 0, audienceType: "ROLES" },
         update: {},
     });
     await tx.northPanelAudienceRole.createMany({
@@ -65,6 +68,31 @@ export async function bootstrapNorthOrganization(tx, organizationId) {
     }
     await tx.organization.updateMany({ where: { id: organizationId, homePanelId: null }, data: { homePanelId: homePanel.id } });
     return homePanel;
+}
+/**
+ * Permanent deletion of a content tree (panel -> subcategory -> category). Every dependent row is removed in an order the
+ * Restrict foreign keys accept; datasets, assets and members are never touched (a binding only references a dataset).
+ * SYSTEM resources and the organization's home panel are protected.
+ */
+// NorthPanelRevision is append-only at the DB; permanent erasure opts in for this transaction only (see migration 20261014120000).
+const allowRevisionErase = (tx) => tx.$executeRaw `SELECT set_config('corecrow.allow_panel_revision_erase', 'on', true)`;
+async function eraseSubcategories(tx, organizationId, subcategoryIds) {
+    if (!subcategoryIds.length)
+        return { panels: 0 };
+    const panels = await tx.northPanel.findMany({ where: { organizationId, subcategoryId: { in: subcategoryIds } }, select: { id: true, resourceKind: true } });
+    const organization = await tx.organization.findUnique({ where: { id: organizationId }, select: { homePanelId: true } });
+    if (panels.some((panel) => panel.resourceKind === "SYSTEM" || panel.id === organization?.homePanelId))
+        fail(403, "SYSTEM_RESOURCE_PROTECTED", "System resources cannot be deleted");
+    const panelIds = panels.map((panel) => panel.id);
+    if (panelIds.length) {
+        await tx.northPanel.updateMany({ where: { id: { in: panelIds } }, data: { publishedRevisionId: null, draftRevisionId: null } });
+        await tx.northAnalyticsBinding.deleteMany({ where: { organizationId, panelId: { in: panelIds } } });
+        await allowRevisionErase(tx);
+        await tx.northPanelRevision.deleteMany({ where: { organizationId, panelId: { in: panelIds } } });
+        await tx.northPanel.deleteMany({ where: { organizationId, id: { in: panelIds } } });
+    }
+    await tx.northSubcategory.deleteMany({ where: { organizationId, id: { in: subcategoryIds } } });
+    return { panels: panelIds.length };
 }
 async function categoryTarget(tx, organizationId, id) {
     const value = await repo.category(tx, organizationId, id);
@@ -129,12 +157,23 @@ async function assertPanelCapacity(tx, subcategoryId, incoming = 1) {
     if (count + incoming > northResourceLimits().panelsPerSubcategory)
         fail(409, "NORTH_PANEL_LIMIT_EXCEEDED", "Subcategory panel limit reached");
 }
+/** One page per subcategory (ADR 031): a subcategory holds at most ONE non-archived panel, which is its page. Existing data with
+ *  more is not touched here (the migration splits it explicitly); only NEW panels are refused. */
+async function assertSubcategoryHasNoPage(tx, subcategoryId) {
+    const count = await tx.northPanel.count({ where: { subcategoryId, status: { not: "ARCHIVED" } } });
+    if (count >= 1)
+        fail(409, "NORTH_SUBCATEGORY_PAGE_EXISTS", "This subcategory already has its page; edit it instead of adding another");
+}
 async function audienceAllows(tx, userId, panel) {
     if (!panel)
         return false;
     const subcategory = await repo.subcategory(tx, panel.organizationId, panel.subcategoryId);
     return Boolean(subcategory && await northPanelAudienceAllows(tx, userId, panel, subcategory.categoryId));
 }
+const isInspecting = (userId, organizationId) => {
+    const inspection = currentInspection();
+    return inspection?.userId === userId && inspection.organizationId === organizationId;
+};
 export const northTaxonomy = {
     ensureBootstrap(organizationId) {
         return transaction((tx) => bootstrapNorthOrganization(tx, organizationId));
@@ -142,9 +181,12 @@ export const northTaxonomy = {
     managementTree(userId, organizationId) {
         return transaction(async (tx) => {
             const membership = await repo.membership(tx, organizationId, userId);
-            if (!membership)
+            const inspecting = !membership && isInspecting(userId, organizationId);
+            if (!membership && !inspecting)
                 fail(404, "NOT_FOUND", "Organization not found");
-            await authorizeNorth(tx, userId, "north.category.create", {
+            if (membership)
+                await tenantAccess.admit(tx, organizationId, userId);
+            await authorizeNorth(tx, userId, inspecting ? "north.category.read" : "north.category.create", {
                 organizationId,
                 scope: "ORGANIZATION",
             });
@@ -212,6 +254,52 @@ export const northTaxonomy = {
             return result;
         });
     },
+    deleteCategory(userId, organizationId, id) {
+        return transaction(async (tx) => {
+            const target = await categoryTarget(tx, organizationId, id);
+            await authorizeNorth(tx, userId, "north.category.delete", target);
+            const current = await repo.category(tx, organizationId, id);
+            if (current.resourceKind === "SYSTEM")
+                fail(403, "SYSTEM_RESOURCE_PROTECTED", "System resources cannot be deleted");
+            const children = await tx.northSubcategory.findMany({ where: { organizationId, categoryId: id }, select: { id: true } });
+            const erased = await eraseSubcategories(tx, organizationId, children.map((child) => child.id));
+            await tx.northCategory.delete({ where: { id } });
+            await audit.append(tx, { actorId: userId, organizationId, action: "CATEGORY_DELETED", targetType: "NorthCategory", targetId: id, metadata: { subcategories: children.length, panels: erased.panels } });
+            return null;
+        });
+    },
+    deleteSubcategory(userId, organizationId, id) {
+        return transaction(async (tx) => {
+            const target = await subcategoryTarget(tx, organizationId, id);
+            await authorizeNorth(tx, userId, "north.subcategory.delete", target);
+            const current = await repo.subcategory(tx, organizationId, id);
+            if (current.resourceKind === "SYSTEM")
+                fail(403, "SYSTEM_RESOURCE_PROTECTED", "System resources cannot be deleted");
+            const erased = await eraseSubcategories(tx, organizationId, [id]);
+            await audit.append(tx, { actorId: userId, organizationId, action: "SUBCATEGORY_DELETED", targetType: "NorthSubcategory", targetId: id, metadata: { panels: erased.panels } });
+            return null;
+        });
+    },
+    deletePanel(userId, organizationId, id) {
+        return transaction(async (tx) => {
+            const target = await panelTarget(tx, organizationId, id);
+            await authorizeNorth(tx, userId, "north.panel.delete", target);
+            const current = await repo.panel(tx, organizationId, id);
+            const organization = await tx.organization.findUnique({ where: { id: organizationId }, select: { homePanelId: true } });
+            if (current.resourceKind === "SYSTEM" || organization?.homePanelId === id)
+                fail(403, "SYSTEM_RESOURCE_PROTECTED", "System resources cannot be deleted");
+            const landingUse = (await tx.organizationLanding.count({ where: { organizationId, defaultPanelId: id } })) + (await tx.organizationLandingRule.count({ where: { organizationId, panelId: id } }));
+            if (landingUse)
+                fail(409, "LANDING_PANEL_IN_USE", "Panel is used by the organization landing; change the landing first");
+            await tx.northPanel.update({ where: { id }, data: { publishedRevisionId: null, draftRevisionId: null } });
+            await tx.northAnalyticsBinding.deleteMany({ where: { organizationId, panelId: id } });
+            await allowRevisionErase(tx);
+            await tx.northPanelRevision.deleteMany({ where: { organizationId, panelId: id } });
+            await tx.northPanel.delete({ where: { id } });
+            await audit.append(tx, { actorId: userId, organizationId, action: "PANEL_DELETED", targetType: "NorthPanel", targetId: id });
+            return null;
+        });
+    },
     createSubcategory(userId, organizationId, categoryId, input) {
         return transaction(async (tx) => {
             const target = await categoryTarget(tx, organizationId, categoryId);
@@ -264,7 +352,7 @@ export const northTaxonomy = {
             fail(403, "SYSTEM_RESOURCE_PROTECTED", "System resources cannot be archived"); const result = await repo.updateSubcategory(tx, id, { status: "ARCHIVED" }); await audit.append(tx, { actorId: userId, organizationId, action: "SUBCATEGORY_ARCHIVED", targetType: "NorthSubcategory", targetId: id }); return result; });
     },
     createPanel(userId, organizationId, subcategoryId, input) {
-        return transaction(async (tx) => { const target = await subcategoryTarget(tx, organizationId, subcategoryId); await authorizeNorth(tx, userId, "north.panel.create", target); await activeSubcategory(tx, organizationId, subcategoryId); await assertPanelCapacity(tx, subcategoryId); try {
+        return transaction(async (tx) => { const target = await subcategoryTarget(tx, organizationId, subcategoryId); await authorizeNorth(tx, userId, "north.panel.create", target); await activeSubcategory(tx, organizationId, subcategoryId); await assertSubcategoryHasNoPage(tx, subcategoryId); await assertPanelCapacity(tx, subcategoryId); try {
             const slug = slugOf(input.slug ?? Object.values(input.name)[0] ?? "", input.resourceKind === "SYSTEM");
             await ensurePanelSlug(tx, subcategoryId, slug);
             const result = await repo.createPanel(tx, organizationId, subcategoryId, { ...input, resourceKind: input.resourceKind ?? "CONTENT", slug });
@@ -275,13 +363,42 @@ export const northTaxonomy = {
             conflict(error);
         } });
     },
+    /**
+     * The page of a subcategory (its single panel). Returns it when it exists; otherwise creates it from the subcategory's own
+     * name and slug, so every subcategory is directly editable. Creating needs the same permission as creating a panel.
+     */
+    subcategoryPage(userId, organizationId, subcategoryId) {
+        return transaction(async (tx) => {
+            const target = await subcategoryTarget(tx, organizationId, subcategoryId);
+            const subcategory = (await repo.subcategory(tx, organizationId, subcategoryId));
+            const panels = await tx.northPanel.findMany({ where: { organizationId, subcategoryId, status: { not: "ARCHIVED" } }, orderBy: [{ order: "asc" }, { id: "asc" }] });
+            // With several (legacy) panels the page is the one that shares the subcategory's slug, else the first by order.
+            const existing = panels.find((panel) => panel.slug === subcategory.slug) ?? panels[0];
+            if (existing) {
+                await authorizeNorth(tx, userId, "north.panel.read", { ...target, scope: "PANEL", panelId: existing.id });
+                return existing;
+            }
+            await authorizeNorth(tx, userId, "north.panel.create", target);
+            await activeSubcategory(tx, organizationId, subcategoryId);
+            try {
+                const created = await repo.createPanel(tx, organizationId, subcategoryId, { resourceKind: "CONTENT", name: subcategory.name, description: subcategory.description ?? undefined, icon: subcategory.icon, color: subcategory.color, slug: subcategory.slug, order: 0, navigationHidden: false, audienceType: "ALL_MEMBERS" });
+                await audit.append(tx, { actorId: userId, organizationId, action: "SUBCATEGORY_PAGE_CREATED", targetType: "NorthPanel", targetId: created.id, metadata: { subcategoryId } });
+                return created;
+            }
+            catch (error) {
+                conflict(error);
+            }
+        });
+    },
     updatePanel(userId, organizationId, id, input) {
         return transaction(async (tx) => { const target = await panelTarget(tx, organizationId, id); await authorizeNorth(tx, userId, "north.panel.update", target); const current = await repo.panel(tx, organizationId, id); if (current.resourceKind === "SYSTEM" && (input.slug || input.subcategoryId))
             fail(403, "SYSTEM_RESOURCE_PROTECTED", "System resources cannot be moved or renamed"); if (input.subcategoryId) {
             await authorizeNorth(tx, userId, "north.panel.create", await subcategoryTarget(tx, organizationId, input.subcategoryId));
             await activeSubcategory(tx, organizationId, input.subcategoryId);
-            if (input.subcategoryId !== current.subcategoryId)
+            if (input.subcategoryId !== current.subcategoryId) {
+                await assertSubcategoryHasNoPage(tx, input.subcategoryId);
                 await assertPanelCapacity(tx, input.subcategoryId);
+            }
         } try {
             const destinationId = input.subcategoryId ?? current.subcategoryId;
             const slug = input.slug ? slugOf(input.slug) : undefined;
@@ -361,6 +478,7 @@ export const northTaxonomy = {
                 const destination = await subcategoryTarget(tx, organizationId, input.destinationParentId);
                 await authorizeNorth(tx, userId, "north.panel.create", destination);
                 await activeSubcategory(tx, organizationId, input.destinationParentId);
+                await assertSubcategoryHasNoPage(tx, input.destinationParentId);
                 await assertPanelCapacity(tx, input.destinationParentId);
                 const source = await tx.northPanel.findFirst({ where: { id: input.sourceId, organizationId }, include: { audienceRoles: true, audienceGroups: true, audiencePermissions: true, audienceMemberships: true } });
                 if (!source || source.resourceKind !== "CONTENT")
@@ -442,9 +560,13 @@ export const northTaxonomy = {
     },
     navigation(userId, organizationId) {
         return transaction(async (tx) => {
+            // Platform inspection (read-only, per-request validated) sees the published structure without membership.
+            const inspecting = isInspecting(userId, organizationId);
             const membership = await tx.membership.findUnique({ where: { organizationId_userId: { organizationId, userId } } });
-            if (!membership)
+            if (!membership && !inspecting)
                 fail(404, "NOT_FOUND", "Organization not found");
+            if (membership)
+                await tenantAccess.admit(tx, organizationId, userId);
             const categories = await repo.navigation(tx, organizationId);
             const result = [];
             for (const category of categories) {
@@ -453,7 +575,7 @@ export const northTaxonomy = {
                     const panels = [];
                     for (const panel of subcategory.panels) {
                         const target = { organizationId, scope: "PANEL", categoryId: category.id, subcategoryId: subcategory.id, panelId: panel.id };
-                        if (await hasNorthCapability(tx, userId, "north.panel.read", target) && await audienceAllows(tx, userId, panel))
+                        if (await hasNorthCapability(tx, userId, "north.panel.read", target) && (inspecting && !membership || await audienceAllows(tx, userId, panel)))
                             panels.push({ id: panel.id, name: panel.name, icon: panel.icon, slug: panel.slug, status: panel.status });
                     }
                     if (panels.length)
@@ -461,6 +583,51 @@ export const northTaxonomy = {
                 }
                 if (subcategories.length)
                     result.push({ id: category.id, name: category.name, icon: category.icon, color: category.color, slug: category.slug, subcategories });
+            }
+            return result;
+        });
+    },
+    /**
+     * Access summary for a set of report categories, for a landing screen that must show every report but open only the allowed ones.
+     * One request instead of one per card, with exactly the visibility rules of `navigation`/`resolve` (capability + panel audience).
+     * It reveals only that a report exists and whether the caller may open it: no names, counts or data of a restricted report.
+     * ALLOWED carries the first panel the caller can open; RESTRICTED = configured but nothing the caller may open;
+     * NOT_CONFIGURED = no published report under that category.
+     */
+    reportAccess(userId, organizationId, slugs) {
+        return transaction(async (tx) => {
+            const inspecting = isInspecting(userId, organizationId);
+            const membership = await tx.membership.findUnique({ where: { organizationId_userId: { organizationId, userId } } });
+            if (!membership && !inspecting)
+                fail(404, "NOT_FOUND", "Organization not found");
+            if (membership)
+                await tenantAccess.admit(tx, organizationId, userId);
+            const categories = await tx.northCategory.findMany({
+                where: { organizationId, slug: { in: slugs }, status: "ACTIVE", navigationHidden: false },
+                include: { subcategories: { where: { status: "ACTIVE", navigationHidden: false }, orderBy: [{ order: "asc" }, { id: "asc" }], include: { panels: { where: { status: "PUBLISHED", navigationHidden: false }, orderBy: [{ order: "asc" }, { id: "asc" }], include: { audienceRoles: true, audienceGroups: true, audiencePermissions: true, audienceMemberships: true } } } } },
+            });
+            const bySlug = new Map(categories.map((category) => [category.slug, category]));
+            const result = [];
+            for (const slug of slugs) {
+                const category = bySlug.get(slug);
+                const configured = category?.subcategories.some((subcategory) => subcategory.panels.length > 0) ?? false;
+                if (!category || !configured) {
+                    result.push({ slug, state: "NOT_CONFIGURED", target: null });
+                    continue;
+                }
+                let target = null;
+                for (const subcategory of category.subcategories) {
+                    for (const panel of subcategory.panels) {
+                        const scope = { organizationId, scope: "PANEL", categoryId: category.id, subcategoryId: subcategory.id, panelId: panel.id };
+                        if (await hasNorthCapability(tx, userId, "north.panel.read", scope) && (inspecting && !membership || await audienceAllows(tx, userId, panel))) {
+                            target = { categoryId: category.id, categorySlug: category.slug, subcategoryId: subcategory.id, subcategorySlug: subcategory.slug, panelSlug: panel.slug };
+                            break;
+                        }
+                    }
+                    if (target)
+                        break;
+                }
+                result.push(target ? { slug, state: "ALLOWED", target } : { slug, state: "RESTRICTED", target: null });
             }
             return result;
         });
@@ -493,7 +660,7 @@ export const northTaxonomy = {
                 fail(422, "HOME_PANEL_INVALID", "Home panel must be published in this organization");
             if (!(await audienceAllows(tx, userId, await repo.panelBySlug(tx, panel.subcategoryId, panel.slug))))
                 fail(422, "HOME_PANEL_INVALID", "Home panel is not authorized for the actor");
-        } await tx.organization.update({ where: { id: organizationId }, data: { homePanelId: panelId } }); await audit.append(tx, { actorId: userId, organizationId, action: "NORTH_HOME_PANEL_UPDATED", targetType: "Organization", targetId: organizationId, metadata: { panelId } }); return { homePanelId: panelId }; });
+        } await tx.organization.update({ where: { id: organizationId }, data: { homePanelId: panelId } }); await tx.organizationLanding.updateMany({ where: { organizationId }, data: { mode: panelId ? "PANEL" : "STANDARD", defaultPanelId: panelId } }); await audit.append(tx, { actorId: userId, organizationId, action: "NORTH_HOME_PANEL_UPDATED", targetType: "Organization", targetId: organizationId, metadata: { panelId } }); return { homePanelId: panelId }; });
     },
 };
 async function grantTarget(tx, organizationId, input) {
@@ -513,6 +680,35 @@ async function grantTarget(tx, organizationId, input) {
     return panelTarget(tx, organizationId, input.resourceId);
 }
 export const northPermissions = {
+    /**
+     * One step that lets a role (VIEWER, MEMBER, BILLING_ADMIN) render dashboards backed by the given datasets: the
+     * organization-scoped `north.data.query` grant plus an ALLOW ACL rule per dataset. Both gates are required by
+     * authorizeDataset; neither exports, edits nor reads raw tables beyond the bounded query contract. Idempotent.
+     */
+    grantRoleDataAccess(userId, organizationId, input) {
+        return transaction(async (tx) => {
+            if (input.role === "OWNER" || input.role === "ADMIN")
+                fail(422, "ROLE_ALREADY_PRIVILEGED", "Owners and admins already have data access");
+            await authorizeNorth(tx, userId, "north.permission.manage", { organizationId, scope: "ORGANIZATION" });
+            await requireGrantAuthority(tx, userId, "north.data.query", { organizationId, scope: "ORGANIZATION" });
+            const datasetIds = [...new Set(input.datasetIds)];
+            for (const datasetId of datasetIds)
+                await authorizeDataset(tx, userId, organizationId, datasetId, "north.data.permission.manage");
+            const grantExists = await tx.northRoleGrant.findFirst({ where: { organizationId, role: input.role, capability: "north.data.query", scope: "ORGANIZATION" }, select: { id: true } });
+            if (!grantExists)
+                await repo.grantRole(tx, { organizationId, role: input.role, capability: "north.data.query", scope: "ORGANIZATION" });
+            let rulesCreated = 0;
+            for (const datasetId of datasetIds) {
+                const existing = await tx.northDatasetAcl.findFirst({ where: { organizationId, datasetId, effect: "ALLOW", principalType: "ROLE", role: input.role }, select: { id: true } });
+                if (existing)
+                    continue;
+                await tx.northDatasetAcl.create({ data: { organizationId, datasetId, effect: "ALLOW", principalType: "ROLE", role: input.role, createdBy: userId } });
+                rulesCreated++;
+            }
+            await audit.append(tx, { actorId: userId, organizationId, action: "NORTH_ROLE_DATA_ACCESS_GRANTED", targetType: "Organization", targetId: organizationId, metadata: { role: input.role, datasets: datasetIds.length, rulesCreated, capabilityCreated: !grantExists } });
+            return { role: input.role, capabilityGranted: !grantExists, datasetIds, rulesCreated };
+        });
+    },
     list(userId, organizationId) { return transaction(async (tx) => { await authorizeNorth(tx, userId, "north.permission.read", { organizationId, scope: "ORGANIZATION" }); const [roles, groups, memberships] = await repo.scopedGrants(tx, organizationId); return { roles, groups, memberships }; }); },
     subjects(userId, organizationId) {
         return transaction(async (tx) => {
