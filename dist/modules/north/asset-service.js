@@ -2,14 +2,12 @@ import { randomUUID } from "node:crypto";
 import { DomainError, fail } from "../../shared/errors.js";
 import { transaction } from "../../shared/transaction.js";
 import { auditRepository } from "../audit/repository.js";
-import { authorize } from "../authorization/service.js";
-import { authorizeNorth } from "../authorization/north-capabilities.js";
-import { assertStorageAvailable } from "./storage-usage.js";
-import { assetConfiguration } from "../../infrastructure/asset-config.js";
-import { validateAssetDeclaration, validateInspectedAsset } from "../../infrastructure/asset-policy.js";
+import { authorizeNorth } from "./authorization.js";
+import { assetConfiguration } from "./asset-config.js";
+import { validateAssetDeclaration, validateInspectedAsset } from "./asset-policy.js";
 import { northAssetRepository as repo } from "./asset-repository.js";
-import { malwareScannerFromEnvironment } from "../../infrastructure/malware-scanner.js";
-import { objectStorageFromEnvironment } from "../../infrastructure/object-storage-env.js";
+import { UnconfiguredMalwareScanner } from "./malware-scanner.js";
+import { objectStorageFromEnvironment } from "./object-storage.js";
 function assetView(asset) {
     return {
         id: asset.id,
@@ -25,12 +23,6 @@ function assetView(asset) {
         createdAt: asset.createdAt,
         updatedAt: asset.updatedAt,
     };
-}
-/** A READY asset always has the scanned version recorded; refuse to serve unpinned bytes if it somehow does not. */
-function pinnedVersion(asset) {
-    if (!asset.storageVersionId)
-        fail(503, "ASSET_STORAGE_IMMUTABILITY_UNAVAILABLE", "Asset has no recorded storage version");
-    return asset.storageVersionId;
 }
 const target = (organizationId) => ({ organizationId, scope: "ORGANIZATION" });
 export class NorthAssetService {
@@ -62,7 +54,8 @@ export class NorthAssetService {
             if (!organization)
                 fail(404, "NOT_FOUND", "Organization not found");
             const size = BigInt(declared.size);
-            await assertStorageAvailable(tx, organizationId, size);
+            if (organization.storageUsedBytes + organization.storageReservedBytes + size > organization.storageLimitBytes)
+                fail(409, "QUOTA_EXCEEDED", "Organization storage quota is exceeded");
             await repo.reserve(tx, organizationId, size);
             const created = await repo.create(tx, {
                 id, organizationId, ownerId: userId, filename: declared.filename, mime: declared.mime,
@@ -112,13 +105,9 @@ export class NorthAssetService {
         });
         if (asset.status === "READY")
             return assetView(asset);
-        let inspected;
         try {
-            inspected = await this.dependencies.storage.inspect(asset.storageKey);
+            const inspected = await this.dependencies.storage.inspect(asset.storageKey);
             validateInspectedAsset(asset, inspected);
-            // Without a provider version the scanned bytes could be swapped afterwards: fail closed (retryable, not a rejection).
-            if (!inspected.versionId || inspected.versionId === "null")
-                fail(503, "ASSET_STORAGE_IMMUTABILITY_UNAVAILABLE", "Asset storage must have object versioning enabled");
         }
         catch (error) {
             if (error instanceof DomainError && error.statusCode === 422) {
@@ -127,9 +116,8 @@ export class NorthAssetService {
             }
             throw error;
         }
-        const storageVersionId = inspected.versionId;
         const verdict = await this.dependencies.scanner.scan({
-            storageKey: asset.storageKey, storageVersionId, mime: asset.mime, size: Number(asset.size), checksum: asset.checksum,
+            storageKey: asset.storageKey, mime: asset.mime, size: Number(asset.size), checksum: asset.checksum,
         });
         if (verdict !== "APPROVED") {
             const status = verdict === "QUARANTINED" ? "QUARANTINED" : "REJECTED";
@@ -149,7 +137,7 @@ export class NorthAssetService {
             if (current.status !== "PROCESSING" || current.deletedAt)
                 fail(409, "ASSET_NOT_PROCESSABLE", "Asset is not processable");
             await repo.commitReservation(tx, organizationId, current.size);
-            const updated = await repo.status(tx, current.id, "READY", new Date(), storageVersionId);
+            const updated = await repo.status(tx, current.id, "READY", new Date());
             await this.appendAudit(tx, {
                 actorId: userId, organizationId, action: "ASSET_READY", targetType: "NorthAsset", targetId: current.id,
                 metadata: { mime: current.mime, size: Number(current.size) },
@@ -166,48 +154,14 @@ export class NorthAssetService {
             return current;
         });
         const download = await this.dependencies.storage.signedGet({
-            key: asset.storageKey, versionId: pinnedVersion(asset), filename: asset.filename, mime: asset.mime,
+            key: asset.storageKey, filename: asset.filename, mime: asset.mime,
             ttlSeconds: this.dependencies.config.readUrlTtlSeconds,
         });
         return { asset: assetView(asset), download };
     }
-    /** Icons are identity data: any member who can read the organization may read its icon, without north.asset.read. */
-    async signedIconRead(userId, organizationId) {
-        const asset = await transaction(async (tx) => {
-            await authorize(tx, userId, organizationId, "organization.read");
-            const organization = await tx.organization.findUnique({ where: { id: organizationId }, select: { iconAssetId: true } });
-            const current = organization?.iconAssetId ? await repo.asset(tx, organizationId, organization.iconAssetId) : null;
-            if (!current || current.deletedAt || current.status !== "READY")
-                fail(404, "NOT_FOUND", "Icon not found");
-            return current;
-        });
-        const download = await this.dependencies.storage.signedGet({
-            key: asset.storageKey, versionId: pinnedVersion(asset), filename: "icon", mime: asset.mime, ttlSeconds: this.dependencies.config.readUrlTtlSeconds,
-        });
-        return { download };
-    }
-    /**
-     * Signs a read of a READY asset WITHOUT checking north.asset.read: ONLY for callers that already authorized the person for a narrower purpose that names this
-     * exact asset (for example the image an evaluation category references, ADR 032). The organization is still part of the lookup, so nothing crosses tenants.
-     */
-    async signedReadAuthorizedElsewhere(organizationId, assetId) {
-        const asset = await transaction(async (tx) => {
-            const current = await repo.asset(tx, organizationId, assetId);
-            if (!current || current.deletedAt || current.status !== "READY")
-                fail(404, "NOT_FOUND", "Image not found");
-            return current;
-        });
-        const download = await this.dependencies.storage.signedGet({
-            key: asset.storageKey, versionId: pinnedVersion(asset), filename: "image", mime: asset.mime, ttlSeconds: this.dependencies.config.readUrlTtlSeconds,
-        });
-        return { download };
-    }
     async delete(userId, organizationId, assetId) {
         const asset = await transaction(async (tx) => {
             const current = await this.scoped(tx, userId, organizationId, assetId, "north.asset.delete");
-            // Never orphan a reference: an asset that is the organization icon must be replaced or cleared first.
-            if (await tx.organization.findFirst({ where: { id: organizationId, iconAssetId: assetId }, select: { id: true } }))
-                fail(409, "ASSET_IN_USE", "Asset is the organization icon");
             if (!current.deletedAt) {
                 if (current.status === "READY")
                     await repo.releaseUsed(tx, organizationId, current.size);
@@ -232,22 +186,14 @@ export class NorthAssetService {
         return existingTransaction ? validate(existingTransaction) : transaction(validate);
     }
 }
-const defaultStorage = objectStorageFromEnvironment();
-const defaultConfiguration = assetConfiguration();
 let configured = new NorthAssetService({
-    storage: defaultStorage,
-    scanner: malwareScannerFromEnvironment(defaultStorage, {
-        maximumBytes: Math.max(...Object.values(defaultConfiguration.maximumBytes)),
-    }),
-    config: defaultConfiguration,
+    storage: objectStorageFromEnvironment(), scanner: new UnconfiguredMalwareScanner(), config: assetConfiguration(),
 });
 export function configureNorthAssetService(service) { configured = service; }
 export const northAssets = {
     requestUpload: (...args) => configured.requestUpload(...args),
     confirm: (...args) => configured.confirm(...args),
     signedRead: (...args) => configured.signedRead(...args),
-    signedIconRead: (...args) => configured.signedIconRead(...args),
-    signedReadAuthorizedElsewhere: (...args) => configured.signedReadAuthorizedElsewhere(...args),
     delete: (...args) => configured.delete(...args),
     validateReference: (...args) => configured.validateReference(...args),
 };

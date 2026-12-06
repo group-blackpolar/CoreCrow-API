@@ -32,8 +32,8 @@ export const northAssetRepository = {
             data: { storageUsedBytes: { decrement: size } },
         });
     },
-    status(tx, id, status, confirmedAt, storageVersionId) {
-        return tx.northAsset.update({ where: { id }, data: { status, ...(confirmedAt ? { confirmedAt } : {}), ...(storageVersionId ? { storageVersionId } : {}) } });
+    status(tx, id, status, confirmedAt) {
+        return tx.northAsset.update({ where: { id }, data: { status, ...(confirmedAt ? { confirmedAt } : {}) } });
     },
     softDelete(tx, id, deletedAt) {
         return tx.northAsset.update({ where: { id }, data: { deletedAt } });

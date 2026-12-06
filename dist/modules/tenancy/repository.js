@@ -5,22 +5,6 @@ export const tenantRepository = {
             where: { organizationId_userId: { organizationId, userId } },
         });
     },
-    /** Membership ids -> person ids, for consumers that store a membership reference (e.g. evaluation assignments). */
-    membershipUsers(tx, organizationId, ids) {
-        return tx.membership.findMany({ where: { organizationId, id: { in: ids } }, select: { id: true, userId: true } });
-    },
-    /** Person ids of an organization's members in a stable order, for consumers that report on the whole membership (ADR 033). */
-    memberUserIds(tx, organizationId) {
-        return tx.membership.findMany({ where: { organizationId }, orderBy: { userId: "asc" }, select: { userId: true } });
-    },
-    memberUserIdsPage(tx, organizationId, after, take) {
-        return tx.membership.findMany({
-            where: { organizationId, ...(after ? { userId: { gt: after } } : {}) },
-            orderBy: { userId: "asc" },
-            take,
-            select: { userId: true },
-        });
-    },
     organization(tx, id) {
         return tx.organization.findUnique({ where: { id } });
     },
@@ -57,20 +41,6 @@ export const tenantRepository = {
             where: { organizationId },
             take: 100,
             orderBy: { createdAt: "asc" },
-            select: {
-                id: true,
-                organizationId: true,
-                userId: true,
-                role: true,
-                createdAt: true,
-                user: {
-                    select: {
-                        email: true,
-                        name: true,
-                        status: true,
-                    },
-                },
-            },
         });
     },
     owners(tx, organizationId) {
@@ -122,9 +92,9 @@ export const tenantRepository = {
             });
         });
     },
-    invitations(tx, organizationId, archived = false) {
+    invitations(tx, organizationId) {
         return tx.invitation.findMany({
-            where: { organizationId, archivedAt: archived ? { not: null } : null },
+            where: { organizationId },
             orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             take: 100,
             include: {
@@ -151,12 +121,6 @@ export const tenantRepository = {
             },
         });
     },
-    setArchived(tx, id, archivedAt) {
-        return tx.invitation.update({ where: { id }, data: { archivedAt } });
-    },
-    deleteInvitation(tx, id) {
-        return tx.invitation.delete({ where: { id } });
-    },
     revoke(tx, id) {
         return tx.invitation.update({
             where: { id },
@@ -164,23 +128,12 @@ export const tenantRepository = {
         });
     },
     async accept(tx, id, organizationId, userId, role) {
-        // A use is taken atomically; the invitation becomes ACCEPTED once its last use is taken.
         const consumed = await tx.invitation.updateMany({
-            where: {
-                id,
-                acceptedAt: null,
-                revokedAt: null,
-                expiresAt: { gt: new Date() },
-                useCount: { lt: tx.invitation.fields.maxUses },
-            },
-            data: { useCount: { increment: 1 }, acceptedByUserId: userId },
+            where: { id, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
+            data: { acceptedAt: new Date(), acceptedByUserId: userId },
         });
         if (consumed.count !== 1)
             return null;
-        await tx.invitation.updateMany({
-            where: { id, useCount: { gte: tx.invitation.fields.maxUses } },
-            data: { acceptedAt: new Date() },
-        });
         // Existing members never gain a new role by replaying an old invitation.
         const membership = await tx.membership.upsert({
             where: { organizationId_userId: { organizationId, userId } },
@@ -188,15 +141,6 @@ export const tenantRepository = {
             update: {},
         });
         return membership;
-    },
-    userByEmail(tx, email) {
-        return tx.user.findUnique({
-            where: { email },
-            select: { id: true, email: true, name: true, emailVerified: true, status: true, createdByOrganizationId: true },
-        });
-    },
-    addMember(tx, organizationId, userId, role) {
-        return tx.membership.create({ data: { organizationId, userId, role } });
     },
     addInvitationGrants(tx, organizationId, membershipId, groupIds, permissions) {
         return Promise.all([

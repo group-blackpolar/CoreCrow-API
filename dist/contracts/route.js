@@ -1,37 +1,16 @@
-import { createHash } from "node:crypto";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { error } from "./schemas.js";
 import { principal } from "../modules/security/session.js";
 import { DomainError } from "../shared/errors.js";
-import { networkOf } from "../modules/security-access/device.js";
 import { withRequestContext } from "../shared/request-context.js";
 import { inspectionFor } from "../modules/authorization/inspection.js";
-/**
- * Rate-limit bucket for routes people use in bulk from a shared network (a whole class taking an exam behind one NAT): the signed session cookie when it has the
- * shape of a session, otherwise the IP. A forged cookie only buys a fresh bucket on routes that then answer 401, never access.
- */
-export function sessionBucket(request) {
-    const found = /(?:^|;\s*)(?:__Secure-)?[A-Za-z0-9._-]*session_token=([A-Za-z0-9%._~+/=-]{20,512})(?:;|$)/.exec(request.headers.cookie ?? "");
-    return found ? `s:${createHash("sha256").update(found[1]).digest("hex").slice(0, 32)}` : `ip:${request.ip}`;
-}
 const json = (schema) => zodToJsonSchema(schema, { target: "openApi3", $refStrategy: "none" });
-/** Aborts when the connection closes before an answer was sent: the caller navigated away or replaced the request. */
-export function callerGone(reply) {
-    const controller = new AbortController();
-    const check = () => { if (!reply.raw.writableEnded)
-        controller.abort(); };
-    if (reply.raw.destroyed)
-        check();
-    else
-        reply.raw.once("close", check);
-    return controller.signal;
-}
 export function contract(app, options) {
     app.route({
         method: options.method,
         url: options.url,
         config: options.rateLimit
-            ? { rateLimit: { max: options.rateLimit, timeWindow: "1 minute", ...(options.perSession ? { keyGenerator: sessionBucket } : {}) } }
+            ? { rateLimit: { max: options.rateLimit, timeWindow: "1 minute" } }
             : {},
         schema: {
             tags: [options.tag],
@@ -71,12 +50,6 @@ export function contract(app, options) {
             const inspection = principalUser
                 ? await inspectionFor(request, principalUser)
                 : undefined;
-            // X-Platform-Reason: why a platform operator writes to a tenant (ADR-0002). Only used when the actor has no membership.
-            const reasonHeader = request.headers["x-platform-reason"];
-            const operator = {
-                mutating: !["GET", "HEAD", "OPTIONS"].includes(request.method),
-                ...(typeof reasonHeader === "string" && reasonHeader.trim() ? { reason: reasonHeader.trim().slice(0, 500) } : {}),
-            };
             return withRequestContext(request.id, async () => {
                 const user = principalUser;
                 const value = await options.run({
@@ -92,7 +65,7 @@ export function contract(app, options) {
                 if (!parsed.success)
                     throw new DomainError(500, "RESPONSE_CONTRACT_ERROR", "The response could not be completed");
                 return reply.code(options.status ?? 200).send(parsed.data);
-            }, inspection, networkOf(request), operator);
+            }, inspection);
         },
     });
 }

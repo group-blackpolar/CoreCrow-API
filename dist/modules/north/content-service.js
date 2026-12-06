@@ -2,13 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { transaction } from "../../shared/transaction.js";
 import { DomainError, fail } from "../../shared/errors.js";
 import { auditRepository as audit } from "../audit/repository.js";
-import { authorizeNorth, hasNorthCapability } from "../authorization/north-capabilities.js";
+import { authorizeNorth, hasNorthCapability } from "./authorization.js";
 import { validateNorthPanelDocument, } from "./content-schema.js";
 import { northContentRepository as repo } from "./content-repository.js";
 import { cloneNorthPanelDocument } from "./clone-document.js";
-import { buildDraftReport } from "./content-validation.js";
-import { gatherDraftFacts } from "./content-facts.js";
-import { documentViewer, filterDocumentForViewer } from "./document-visibility.js";
 let referenceResolvers = Object.freeze({});
 // TASK 8E/data-source infrastructure wires authoritative resolvers once at
 // application composition time. Until then, documents carrying those
@@ -64,7 +61,7 @@ function revisionView(revision) {
     };
 }
 async function createRevision(tx, organizationId, panelId, userId, input, sourceDocument) {
-    const document = sourceDocument ?? await validateNorthPanelDocument(input.document, { organizationId, actorId: userId, tx, panelId, ...referenceResolvers });
+    const document = sourceDocument ?? await validateNorthPanelDocument(input.document, { organizationId, actorId: userId, tx, ...referenceResolvers });
     const maximum = await repo.nextRevisionNumber(tx, panelId);
     const revisionNumber = (maximum._max.revisionNumber ?? 0) + 1;
     const id = randomUUID();
@@ -101,7 +98,6 @@ export async function cloneNorthPanelContent(tx, userId, organizationId, sourceP
         organizationId,
         actorId: userId,
         tx,
-        panelId: targetPanelId,
         ...referenceResolvers,
     });
     const document = cloneNorthPanelDocument(validated);
@@ -133,28 +129,6 @@ export const northContent = {
             return revisionView(revision);
         });
     },
-    /** Read-only pre-publish check of the current draft: schema + references + data bindings. Never mutates. */
-    validateDraft(userId, organizationId, panelId) {
-        return transaction(async (tx) => {
-            const { panel, target } = await panelContext(tx, organizationId, panelId);
-            await authorizeNorth(tx, userId, "north.panel.preview", target);
-            const draft = panel.draftRevision;
-            if (!draft)
-                fail(409, "DRAFT_REQUIRED", "Panel has no draft to validate");
-            let schemaError = null;
-            try {
-                await validateNorthPanelDocument(draft.document, { organizationId, actorId: userId, tx, panelId, ...referenceResolvers });
-            }
-            catch (error) {
-                if (!(error instanceof DomainError))
-                    throw error;
-                schemaError = { code: error.code, message: error.message };
-            }
-            const facts = await gatherDraftFacts(tx, userId, organizationId, panelId, draft.document);
-            const report = buildDraftReport({ document: draft.document, schemaError, ...facts });
-            return { revisionId: draft.id, revisionNumber: draft.revisionNumber, etag: draft.etag, checkedAt: new Date(), ...report };
-        });
-    },
     publish(userId, organizationId, panelId, ifMatch) {
         return transaction(async (tx) => {
             const { panel, target } = await panelContext(tx, organizationId, panelId);
@@ -166,7 +140,6 @@ export const northContent = {
                 organizationId,
                 actorId: userId,
                 tx,
-                panelId,
                 ...referenceResolvers,
             });
             await repo.publish(tx, panelId, panel.draftRevision.id);
@@ -203,7 +176,7 @@ export const northContent = {
             const source = await repo.revision(tx, organizationId, panelId, revisionId);
             if (!source)
                 fail(404, "NOT_FOUND", "Revision not found");
-            const document = await validateNorthPanelDocument(source.document, { organizationId, actorId: userId, tx, panelId, ...referenceResolvers });
+            const document = await validateNorthPanelDocument(source.document, { organizationId, actorId: userId, tx, ...referenceResolvers });
             const revision = await createRevision(tx, organizationId, panelId, userId, { document, message }, document);
             await audit.append(tx, {
                 actorId: userId, organizationId, action: "REVISION_RESTORED", targetType: "NorthPanelRevision", targetId: revision.id,
@@ -220,10 +193,8 @@ export const northContent = {
             fail(404, "NOT_FOUND", "Content not found");
         const allowedLocales = new Set([panel.publishedRevision.defaultLocale, ...panel.publishedRevision.fallbackLocales]);
         const resolvedLocale = requestedLocale && allowedLocales.has(requestedLocale) ? requestedLocale : panel.publishedRevision.defaultLocale;
-        const viewer = await documentViewer(tx, organizationId, userId);
         return {
             ...revisionView(panel.publishedRevision),
-            document: filterDocumentForViewer(panel.publishedRevision.document, viewer),
             locale: { requested: requestedLocale ?? null, resolved: resolvedLocale, fallbackChain: [resolvedLocale, ...[...allowedLocales].filter((item) => item !== resolvedLocale)] },
         };
     },
