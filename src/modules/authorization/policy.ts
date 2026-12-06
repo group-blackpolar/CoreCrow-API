@@ -29,6 +29,13 @@ export const permissions = [
   "evaluations.manage",
   "evaluations.take",
   "evaluations.results.read",
+  // Consents (ADR 033): document management and consent reporting. A person's own consent (view, accept, revoke) needs no permission: it is
+  // authorized by identity (and membership to accept), so no administrator can grant it for someone else or take the right to revoke away.
+  "consents.documents.read",
+  "consents.documents.manage",
+  "consents.documents.publish",
+  "consents.status.read",
+  "consents.summary.read",
   // Security & access. Never part of a role's default set (see `grants`): OWNER holds them, everyone else needs an explicit grant.
   "security.overview.view",
   "security.devices.view",
@@ -102,10 +109,19 @@ export const northTenantCapabilities = northCapabilities.filter(
 export function isNorthCapability(value: string): value is NorthCapability {
   return northCapabilitySet.has(value);
 }
+const adminExcludedConsents = new Set<string>([
+  "consents.documents.manage",
+  "consents.documents.publish",
+  "consents.status.read",
+  "consents.summary.read",
+]);
 const grants: Record<string, readonly Permission[]> = {
   OWNER: permissions,
-  // ADMIN keeps every pre-existing permission; security.* must be granted explicitly (group or direct grant) by an OWNER.
-  ADMIN: permissions.filter((permission) => !permission.startsWith("security.")),
+  // ADMIN keeps every pre-existing permission; security.* and the consent reporting/management permissions (CR-1) must be granted
+  // explicitly (group or direct grant) by an OWNER, so adding Consents changes nothing for ADMINs of existing organizations.
+  ADMIN: permissions.filter(
+    (permission) => !permission.startsWith("security.") && !adminExcludedConsents.has(permission),
+  ),
   BILLING_ADMIN: [
     "organization.read",
     "members.read",

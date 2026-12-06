@@ -94,7 +94,11 @@
     "EvaluationAnswer": "evaluations",
     "EvaluationResult": "evaluations",
     "EvaluationCategory": "evaluations",
-    "EvaluationFeedback": "evaluations"
+    "EvaluationFeedback": "evaluations",
+    "ConsentDocument": "consents",
+    "ConsentVersion": "consents",
+    "ConsentGrant": "consents",
+    "ConsentRevocation": "consents"
   },
   "exceptions": [
     "ai:NorthCategory",
