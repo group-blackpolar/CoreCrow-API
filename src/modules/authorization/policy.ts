@@ -109,10 +109,19 @@ export const northTenantCapabilities = northCapabilities.filter(
 export function isNorthCapability(value: string): value is NorthCapability {
   return northCapabilitySet.has(value);
 }
+const adminExcludedConsents = new Set<string>([
+  "consents.documents.manage",
+  "consents.documents.publish",
+  "consents.status.read",
+  "consents.summary.read",
+]);
 const grants: Record<string, readonly Permission[]> = {
   OWNER: permissions,
-  // ADMIN keeps every pre-existing permission; security.* must be granted explicitly (group or direct grant) by an OWNER.
-  ADMIN: permissions.filter((permission) => !permission.startsWith("security.")),
+  // ADMIN keeps every pre-existing permission; security.* and the consent reporting/management permissions (CR-1) must be granted
+  // explicitly (group or direct grant) by an OWNER, so adding Consents changes nothing for ADMINs of existing organizations.
+  ADMIN: permissions.filter(
+    (permission) => !permission.startsWith("security.") && !adminExcludedConsents.has(permission),
+  ),
   BILLING_ADMIN: [
     "organization.read",
     "members.read",
