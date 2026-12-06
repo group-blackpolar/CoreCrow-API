@@ -11,6 +11,17 @@ components:
       in: cookie
       name: __Secure-better-auth.session_token
       description: Better Auth cookie; development uses better-auth.session_token.
+    serviceToken:
+      type: http
+      scheme: bearer
+      description: "ADR 034: opaque short-lived service token (svc_…) from POST
+        /v1/service/token. Only routes that opt in accept it."
+    delegatedSession:
+      type: apiKey
+      in: header
+      name: X-Delegated-Session
+      description: "ADR 034: opaque handle of a person authenticated through the
+        calling service. Useless without that service's token."
     desktopBearer:
       type: http
       scheme: bearer
@@ -4952,6 +4963,8 @@ paths:
           required: true
       security:
         - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
       responses:
         "200":
           description: Default Response
@@ -5137,6 +5150,8 @@ paths:
           required: true
       security:
         - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
       responses:
         "200":
           description: Default Response
@@ -5284,6 +5299,8 @@ paths:
           required: true
       security:
         - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
       responses:
         "200":
           description: Default Response
@@ -5435,6 +5452,8 @@ paths:
           required: true
       security:
         - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
       responses:
         "200":
           description: Default Response
@@ -5583,6 +5602,8 @@ paths:
           required: true
       security:
         - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
       responses:
         "200":
           description: Default Response
@@ -7119,6 +7140,502 @@ paths:
                     - counts
                     - minimumGroupSize
                   additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/service/token:
+    post:
+      summary: Exchange a signed client assertion (private_key_jwt) for a short-lived
+        opaque service token (client_credentials)
+      tags:
+        - Service authentication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                grant_type:
+                  type: string
+                  maxLength: 64
+                client_assertion_type:
+                  type: string
+                  maxLength: 128
+                client_assertion:
+                  type: string
+                  maxLength: 4096
+                scope:
+                  type: string
+                  maxLength: 512
+              required:
+                - grant_type
+                - client_assertion_type
+                - client_assertion
+              additionalProperties: false
+      security: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token:
+                    type: string
+                  token_type:
+                    type: string
+                    enum:
+                      - Bearer
+                  expires_in:
+                    type: integer
+                  scope:
+                    type: string
+                required:
+                  - access_token
+                  - token_type
+                  - expires_in
+                  - scope
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/service/sessions:
+    post:
+      summary: Sign a person in through the calling service (scope session:create);
+        returns an opaque delegated handle
+      tags:
+        - Service authentication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+                password:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                clientIp:
+                  type: string
+                  maxLength: 45
+                replaces:
+                  type: string
+                  maxLength: 64
+              required:
+                - email
+                - password
+              additionalProperties: false
+      security:
+        - serviceToken: []
+      responses:
+        "201":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  handle:
+                    type: string
+                  user:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      email:
+                        type: string
+                      name:
+                        type: string
+                        nullable: true
+                    required:
+                      - id
+                      - email
+                      - name
+                    additionalProperties: false
+                  idleExpiresAt:
+                    type: string
+                    format: date-time
+                  absoluteExpiresAt:
+                    type: string
+                    format: date-time
+                required:
+                  - handle
+                  - user
+                  - idleExpiresAt
+                  - absoluteExpiresAt
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/service/sessions/current:
+    get:
+      summary: "Validate a delegated session (scope session:validate): the person plus
+        role and effective permissions in each organization granted to this
+        service"
+      tags:
+        - Service authentication
+      security: &a3
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      email:
+                        type: string
+                      name:
+                        type: string
+                        nullable: true
+                    required:
+                      - id
+                      - email
+                      - name
+                    additionalProperties: false
+                  organizations:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        slug:
+                          type: string
+                        name:
+                          type: string
+                        role:
+                          type: string
+                        permissions:
+                          type: array
+                          items:
+                            type: string
+                      required:
+                        - id
+                        - slug
+                        - name
+                        - role
+                        - permissions
+                      additionalProperties: false
+                  idleExpiresAt:
+                    type: string
+                    format: date-time
+                  absoluteExpiresAt:
+                    type: string
+                    format: date-time
+                required:
+                  - user
+                  - organizations
+                  - idleExpiresAt
+                  - absoluteExpiresAt
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/service/sessions/revoke:
+    post:
+      summary: End a delegated session (scope session:revoke); 200 = revoked, 404 = it
+        was not (or no longer) valid
+      tags:
+        - Service authentication
+      security: *a3
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - revoked
+                additionalProperties: false
         4XX:
           description: Default Response
           content:

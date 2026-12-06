@@ -13,11 +13,13 @@ export type Network = {
 };
 /** ADR-0002 (option C): a platform operator writing to a tenant without membership gives a reason and is audited. */
 export type OperatorContext = Readonly<{ reason?: string; mutating: boolean }>;
-type RequestContext = Readonly<{ requestId: string; inspection?: Inspection; network?: Network; operator?: OperatorContext; operatorAudited: Set<string> }>;
+/** ADR 034: the service on whose channel the request arrived (undefined for browsers, API keys and desktop sessions). */
+export type ServiceCaller = Readonly<{ serviceId: string; serviceSlug: string }>;
+type RequestContext = Readonly<{ requestId: string; inspection?: Inspection; network?: Network; operator?: OperatorContext; service?: ServiceCaller; operatorAudited: Set<string> }>;
 const storage = new AsyncLocalStorage<RequestContext>();
 
-export function withRequestContext<T>(requestId: string, work: () => Promise<T>, inspection?: Inspection, network?: Network, operator?: OperatorContext) {
-  return storage.run(Object.freeze({ requestId, operatorAudited: new Set<string>(), ...(inspection ? { inspection } : {}), ...(network ? { network } : {}), ...(operator ? { operator } : {}) }), work);
+export function withRequestContext<T>(requestId: string, work: () => Promise<T>, inspection?: Inspection, network?: Network, operator?: OperatorContext, service?: ServiceCaller) {
+  return storage.run(Object.freeze({ requestId, operatorAudited: new Set<string>(), ...(inspection ? { inspection } : {}), ...(network ? { network } : {}), ...(operator ? { operator } : {}), ...(service ? { service } : {}) }), work);
 }
 
 export function currentRequestId() {
@@ -30,6 +32,10 @@ export function currentInspection() {
 
 export function currentNetwork() {
   return storage.getStore()?.network;
+}
+
+export function currentService() {
+  return storage.getStore()?.service;
 }
 
 export function currentOperator() {

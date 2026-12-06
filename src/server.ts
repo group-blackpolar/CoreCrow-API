@@ -5,6 +5,7 @@ import { ai } from "./modules/ai/service.js";
 import { startSecurityRetention } from "./modules/security-access/retention.js";
 import { startImportRetention } from "./modules/north/data/retention.js";
 import { startViewWarmup } from "./modules/north/data/view-warmup.js";
+import { startServiceAuthRetention } from "./modules/service-auth/retention.js";
 if (process.env.NODE_ENV === "production") {
   if (
     !process.env.BETTER_AUTH_SECRET ||
@@ -26,12 +27,14 @@ let stopContactNotifications: (() => void) | undefined;
 let stopRetention: (() => void) | undefined;
 let stopSecurityRetention: (() => void) | undefined;
 let stopViewWarmup: (() => void) | undefined;
+let stopServiceAuthRetention: (() => void) | undefined;
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.once(signal, async () => {
     stopContactNotifications?.();
     stopRetention?.();
     stopSecurityRetention?.();
     stopViewWarmup?.();
+    stopServiceAuthRetention?.();
     await app.close();
     await prisma.$disconnect();
   });
@@ -40,6 +43,7 @@ try {
   await ai.resumePendingRuns();
   stopRetention = startImportRetention((error) => app.log.error({ error }, "Import retention sweep failed"));
   stopSecurityRetention = startSecurityRetention((error) => app.log.error({ error }, "Security retention sweep failed"));
+  stopServiceAuthRetention = startServiceAuthRetention((error) => app.log.error({ error }, "Service auth retention sweep failed"));
   stopViewWarmup = startViewWarmup(
     (error) => app.log.error({ error }, "View warm-up failed"),
     (summary) => app.log.error(summary, "View warm-up could not prepare some queries"),

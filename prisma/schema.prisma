@@ -2231,3 +2231,101 @@ model ConsentRevocation {
 
   @@index([organizationId])
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// ADR 034: service authentication and delegated sessions. Additive; no existing table is altered. No Prisma relations to User,
+// Organization or Session (repo convention for new modules): tenant/identity foreign keys are hand-written in the migration.
+// ---------------------------------------------------------------------------------------------------------------------------------
+enum ServiceStatus {
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+
+/// A registered non-human caller (a BFF, another Black Polar product, an authorized integration). Holds no secret.
+model ServiceIdentity {
+  id                     String               @id @default(cuid())
+  slug                   String               @unique
+  name                   String
+  /// local | staging | production — must equal SERVICE_AUTH_ENV of the server, so a staging key never works in production.
+  environment            String
+  status                 ServiceStatus        @default(ACTIVE)
+  /// Ceiling of capabilities (registry in code: modules/service-auth/scopes.ts). Never empty by default, never global.
+  maxScopes              String[]
+  sessionIdleSeconds     Int                  @default(1800)
+  sessionAbsoluteSeconds Int                  @default(43200)
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+  tokens                 ServiceAccessToken[]
+}
+
+/// PUBLIC key of a service (JWK). The private key is never stored by CoreCrow.
+model ServiceCredential {
+  id         String    @id @default(cuid())
+  serviceId  String
+  kid        String
+  alg        String
+  publicJwk  Json
+  notBefore  DateTime  @default(now())
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@unique([serviceId, kid])
+}
+
+/// A service acts only inside organizations it was explicitly granted, with at most these scopes.
+model ServiceOrganizationGrant {
+  serviceId      String
+  organizationId String
+  scopes         String[]
+  revokedAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@id([serviceId, organizationId])
+  @@index([organizationId])
+}
+
+/// Opaque, short-lived access token of a service (only its SHA-256 is stored).
+model ServiceAccessToken {
+  id        String          @id @default(cuid())
+  serviceId String
+  tokenHash String          @unique
+  scopes    String[]
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime        @default(now())
+  service   ServiceIdentity @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([serviceId])
+  @@index([expiresAt])
+}
+
+/// Anti-replay: an assertion `jti` can be used once per service.
+model ServiceAssertionJti {
+  serviceId String
+  jti       String
+  expiresAt DateTime
+
+  @@id([serviceId, jti])
+  @@index([expiresAt])
+}
+
+/// A person authenticated THROUGH one service. The browser-side handle is opaque (SHA-256 stored); the Better Auth session token
+/// never leaves CoreCrow. Deleting the Better Auth session (revocation, password reset, suspension) deletes this row (FK cascade).
+model DelegatedSession {
+  id                String   @id @default(cuid())
+  serviceId         String
+  userId            String
+  sessionId         String   @unique
+  handleHash        String   @unique
+  createdAt         DateTime @default(now())
+  lastSeenAt        DateTime @default(now())
+  idleExpiresAt     DateTime
+  absoluteExpiresAt DateTime
+  clientIp          String?
+
+  @@index([serviceId, userId, createdAt])
+  @@index([idleExpiresAt])
+}
