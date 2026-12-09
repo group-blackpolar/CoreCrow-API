@@ -6,6 +6,7 @@ import { fail } from "../../shared/errors.js";
 import { keys } from "./repository.js";
 import { hash } from "./crypto.js";
 import { desktopIdentity } from "../identity/desktop-service.js";
+import { delegatedPrincipal } from "../service-auth/authenticate.js";
 
 function enforceRequiredPasswordChange(
   request: FastifyRequest,
@@ -35,6 +36,8 @@ function enforceActiveUser(user: { status: string }) {
 export async function principal(request: FastifyRequest) {
   if (request.headers.authorization) {
     const token = request.headers.authorization;
+    // ADR 034: service channel. Only routes that opted in accept it; everything else answers 403 (default-deny).
+    if (token.startsWith("Bearer svc_")) return delegatedPrincipal(request);
     const bearer = token.match(/^Bearer ([A-Za-z0-9._-]{20,256})$/);
     if (bearer && !bearer[1]!.startsWith("bp_")) {
       const user = await desktopIdentity.authenticate(bearer[1]!);

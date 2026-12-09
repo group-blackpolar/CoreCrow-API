@@ -1,7 +1,7 @@
 import { prisma } from "../../lib/database.js";
 import type { Transaction } from "../../shared/transaction.js";
 import type { Prisma } from "../../lib/database.js";
-import { currentRequestId } from "../../shared/request-context.js";
+import { currentRequestId, currentService } from "../../shared/request-context.js";
 export const auditRepository = {
   append(
     tx: Transaction,
@@ -15,7 +15,10 @@ export const auditRepository = {
       metadata?: Prisma.InputJsonValue;
     },
   ) {
-    return tx.auditLog.create({ data: { ...event, requestId: event.requestId ?? currentRequestId() } });
+    // ADR 034: anything done through the service channel records which service acted (the person stays `actorId`).
+    const service = currentService();
+    const metadata = service ? { ...((event.metadata ?? {}) as Prisma.JsonObject), serviceId: service.serviceId, serviceSlug: service.serviceSlug, delegated: true } : event.metadata;
+    return tx.auditLog.create({ data: { ...event, ...(metadata ? { metadata } : {}), requestId: event.requestId ?? currentRequestId() } });
   },
   list(organizationId: string, limit: number, before?: Date) {
     return prisma.auditLog.findMany({

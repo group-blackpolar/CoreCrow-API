@@ -42,5 +42,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://corecrow_app:local-test-only@127.0.0.1:5432/corecrow_test
           TEST_DATABASE_URL: postgresql://corecrow_app:local-test-only@127.0.0.1:5432/corecrow_test
+          # Owner connection used only by tests that probe privileges and immutability triggers (always rolled back).
+          TEST_OWNER_DATABASE_URL: postgresql://corecrow_test:local-test-only@127.0.0.1:5432/corecrow_test
       - run: pnpm openapi
       - run: git diff --exit-code -- openapi.json openapi.yaml

@@ -12,7 +12,7 @@
     "lint": "eslint src",
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
     "test:watch": "tsx --test --test-concurrency=1 --watch tests/*.test.ts",
-    "test:unit": "tsx --test tests/policy.test.ts tests/clamav.test.ts tests/object-storage.test.ts tests/ai.test.ts tests/ai-fallback.test.ts tests/query-contract.test.ts tests/draft-validation.test.ts tests/xlsx-stream.test.ts tests/report-cards-schema.test.ts tests/security-access.test.ts tests/dependency-boundaries.test.ts tests/tenant-access.test.ts tests/table-ownership.test.ts tests/document-visibility.test.ts tests/evaluations.test.ts tests/evaluations-feedback.test.ts tests/session-rate-limit.test.ts tests/export-format.test.ts tests/split-extra-panels.test.ts",
+    "test:unit": "tsx --test tests/policy.test.ts tests/clamav.test.ts tests/object-storage.test.ts tests/ai.test.ts tests/ai-fallback.test.ts tests/query-contract.test.ts tests/draft-validation.test.ts tests/xlsx-stream.test.ts tests/report-cards-schema.test.ts tests/security-access.test.ts tests/dependency-boundaries.test.ts tests/tenant-access.test.ts tests/table-ownership.test.ts tests/document-visibility.test.ts tests/evaluations.test.ts tests/consents.test.ts tests/service-auth.test.ts tests/evaluations-feedback.test.ts tests/session-rate-limit.test.ts tests/export-format.test.ts tests/query-gate.test.ts tests/split-extra-panels.test.ts",
     "create-admin": "tsx scripts/create-admin.ts",
     "provision:documents": "tsx src/provision-documents.ts",
     "validate:documents": "tsx src/provision-documents.ts --validate-only",
@@ -22,7 +22,8 @@
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
     "test:integration": "tsx --test tests/integration.test.ts",
-    "openapi": "tsx scripts/openapi.ts"
+    "openapi": "tsx scripts/openapi.ts",
+    "service:admin": "tsx scripts/service-admin.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1169.0",
@@ -37,6 +38,7 @@
     "@prisma/client": "^6.19.3",
     "better-auth": "^1.7.23",
     "fastify": "^5.12.8",
+    "jose": "^6.2.17",
     "nodemailer": "^10.5.0",
     "pdfkit": "^0.20.2",
     "prisma": "^6.19.3",

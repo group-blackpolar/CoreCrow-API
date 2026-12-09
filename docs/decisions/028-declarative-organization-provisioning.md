@@ -26,3 +26,8 @@ Nothing in the code names an organization; **Stress Test is `scripts/organizatio
 `tests/provision-organization.integration.test.ts` (4 checks: creation, second run changes nothing, rename reconciled and extra category kept,
 restricted + isolated). The real definition was also run twice in-process against the local test database (35 starter panels, second run all zeros).
 Production run: needs an authorized actor and a pre-run `pg_dump`; `node scripts/provision-organization.mjs scripts/organizations/stress-test.mjs --in-process --actor <email> --dist /app/dist`.
+
+## Addendum — authorization groups (2026-12-06, Project-1D pilot)
+The definition may declare `groups: [{ name, description?, permissions? }]`. The reconciler **creates** missing groups (matched by name) and **restores** declared permissions that are missing.
+It is **not a revocation mechanism and does not guarantee that effective permissions equal the declared ones**: extra grants added by administrators, direct grants, role permissions and
+OWNER/ADMIN permissions are never touched or reported. Group membership is never provisioned. Detecting drift (a report of grants beyond the declaration, without revoking them) is a possible later addition, not implemented.

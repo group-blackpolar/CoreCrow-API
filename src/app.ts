@@ -113,6 +113,17 @@ export async function buildApp(
             description:
               "Better Auth cookie; development uses better-auth.session_token.",
           },
+          serviceToken: {
+            type: "http",
+            scheme: "bearer",
+            description: "ADR 034: opaque short-lived service token (svc_…) from POST /v1/service/token. Only routes that opt in accept it.",
+          },
+          delegatedSession: {
+            type: "apiKey",
+            in: "header",
+            name: "X-Delegated-Session",
+            description: "ADR 034: opaque handle of a person authenticated through the calling service. Useless without that service's token.",
+          },
           desktopBearer: {
             type: "http",
             scheme: "bearer",
