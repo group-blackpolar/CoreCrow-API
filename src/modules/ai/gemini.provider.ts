@@ -21,6 +21,12 @@ const pause = (attempt: number, signal?: AbortSignal) =>
     signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
   });
 
+/**
+ * Google's documented placeholder for a function call that another model produced (here: the fallback provider). Gemini 3
+ * refuses a replayed call without a signature, and in a turn of parallel calls it signs only the first one.
+ */
+const FOREIGN_CALL_SIGNATURE = "skip_thought_signature_validator";
+
 function contents(request: AIProviderRequest): Content[] {
   return request.messages.map((message) => {
     if (message.role === "tool") {
@@ -35,14 +41,15 @@ function contents(request: AIProviderRequest): Content[] {
         } }],
       };
     }
+    const unsigned = !message.toolCalls?.some((call) => call.thoughtSignature);
     return {
       role: message.role === "assistant" ? "model" : "user",
       parts: [
         ...(message.content ? [{ text: message.content }] : []),
-        ...(message.toolCalls ?? []).map((call) => ({
+        ...(message.toolCalls ?? []).map((call, index) => ({
           functionCall: { id: call.id, name: call.name, args: call.arguments as Record<string, unknown> },
           // Gemini 3 rejects a replayed function call that lost its thought signature.
-          ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
+          ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : unsigned && index === 0 ? { thoughtSignature: FOREIGN_CALL_SIGNATURE } : {}),
         })),
       ],
     };
@@ -81,8 +88,11 @@ function providerError(error: unknown): DomainError {
     return new DomainError(429, "AI_PROVIDER_RATE_LIMITED", "AI provider rate limited the request");
   if (status === 401 || status === 403)
     return new DomainError(503, "AI_PROVIDER_AUTHENTICATION_FAILED", "AI provider authentication failed");
-  if (status === 400)
+  if (status === 400) {
+    // The normalized code hides why; keep the provider's own words in the server log.
+    console.warn(`Gemini rejected a request: ${String((error as Error).message).slice(0, 400)}`);
     return new DomainError(502, "AI_PROVIDER_INVALID_REQUEST", "AI provider rejected the normalized request");
+  }
   if (status === 404)
     return new DomainError(503, "AI_MODEL_UNAVAILABLE", "Configured AI model is unavailable");
   return new DomainError(503, "AI_PROVIDER_UNAVAILABLE", "AI provider is unavailable");

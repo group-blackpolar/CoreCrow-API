@@ -318,3 +318,16 @@ test("user.permissions exposes only the caller's role and permission names", asy
   assert.ok(registry.find("user.permissions"));
   assert.equal(registry.find("user.permissions")!.risk, "read");
 });
+
+test("a tool call made by the fallback provider is replayed to Gemini with a signature placeholder", async () => {
+  let sent: any;
+  const models = { generateContent: async (parameters: unknown) => { sent = parameters; return { text: "ok" }; }, generateContentStream: async () => { throw new Error("unused"); } };
+  const provider = new GeminiProvider("key", 1_000, "", models as never);
+  const calls = (signature?: string) => [{ id: "a", name: "first", arguments: {}, ...(signature ? { thoughtSignature: signature } : {}) }, { id: "b", name: "second", arguments: {} }];
+  const replayed = async (signature?: string) => {
+    await provider.generate({ model: "m", maxOutputTokens: 10, systemInstruction: "", tools: [], messages: [{ role: "assistant", content: "", toolCalls: calls(signature) }] });
+    return sent.contents[0].parts.map((part: { thoughtSignature?: string }) => part.thoughtSignature);
+  };
+  assert.deepEqual(await replayed(), ["skip_thought_signature_validator", undefined]);
+  assert.deepEqual(await replayed("real"), ["real", undefined], "Gemini's own turns are replayed untouched");
+});
