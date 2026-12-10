@@ -14,10 +14,11 @@ import { serviceContextOf } from "../modules/service-auth/context.js";
  * Rate-limit bucket for routes people use in bulk from a shared network (a whole class taking an exam behind one NAT): the signed session cookie when it has the
  * shape of a session, otherwise the IP. A forged cookie only buys a fresh bucket on routes that then answer 401, never access.
  */
-export function sessionBucket(request: { headers: { cookie?: string; "x-delegated-session"?: string | string[] }; ip: string }) {
+export function sessionBucket(request: { headers: { cookie?: string; authorization?: string; "x-delegated-session"?: string | string[] }; ip: string }) {
   // ADR 034: a delegated person is counted by their handle, not by the shared address of the service that relays them.
   const handle = request.headers["x-delegated-session"];
-  if (typeof handle === "string" && /^p1ds_[A-Za-z0-9_-]{43}$/.test(handle)) return `h:${createHash("sha256").update(handle).digest("hex").slice(0, 32)}`;
+  // Only on the service channel (a forged handle then answers 401): a browser cannot buy fresh buckets with the header.
+  if (request.headers.authorization?.startsWith("Bearer svc_") && typeof handle === "string" && /^p1ds_[A-Za-z0-9_-]{43}$/.test(handle)) return `h:${createHash("sha256").update(handle).digest("hex").slice(0, 32)}`;
   const found = /(?:^|;\s*)(?:__Secure-)?[A-Za-z0-9._-]*session_token=([A-Za-z0-9%._~+/=-]{20,512})(?:;|$)/.exec(request.headers.cookie ?? "");
   return found ? `s:${createHash("sha256").update(found[1]!).digest("hex").slice(0, 32)}` : `ip:${request.ip}`;
 }
@@ -74,7 +75,7 @@ export function contract<
     method: options.method,
     url: options.url,
     config: {
-      ...(options.rateLimit ? { rateLimit: { max: options.rateLimit, timeWindow: "1 minute", ...(options.perSession ? { keyGenerator: sessionBucket } : {}) } } : {}),
+      ...(options.rateLimit ? { rateLimit: { max: options.rateLimit, timeWindow: "1 minute", ...(options.perSession || options.service ? { keyGenerator: sessionBucket } : {}) } } : {}),
       ...(options.service ? { service: options.service } : {}),
     },
     schema: {

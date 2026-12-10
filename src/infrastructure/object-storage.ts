@@ -39,6 +39,8 @@ export interface ObjectStorage {
   openPrivateRead(key: string, versionId?: string): Promise<Readable>;
   assertImmutableVersioning(): Promise<void>;
   delete(key: string): Promise<void>;
+  /** Server-side write of bytes that were already validated and scanned. */
+  write(input: { key: string; mime: string; bytes: Buffer }): Promise<void>;
   /** Resumable upload: the client PUTs each part to its own signed URL; the server lists and verifies parts before completing. */
   createMultipart(input: { key: string; mime: string }): Promise<{ uploadId: string }>;
   signedPart(input: { key: string; uploadId: string; partNumber: number; size: number; ttlSeconds: number }): Promise<SignedObjectRequest>;
@@ -176,6 +178,14 @@ export class S3ObjectStorage implements ObjectStorage {
     );
   }
 
+  async write(input: { key: string; mime: string; bytes: Buffer }) {
+    try {
+      await this.client.send(new PutObjectCommand({ Bucket: this.bucket, Key: input.key, Body: input.bytes, ContentType: input.mime, ContentLength: input.bytes.byteLength }));
+    } catch {
+      throw new DomainError(503, "OBJECT_STORAGE_UNAVAILABLE", "The file could not be stored");
+    }
+  }
+
   async createMultipart(input: { key: string; mime: string }) {
     const created = await this.client.send(new CreateMultipartUploadCommand({ Bucket: this.bucket, Key: input.key, ContentType: input.mime }));
     if (!created.UploadId) throw new DomainError(503, "OBJECT_STORAGE_UNAVAILABLE", "Multipart upload could not be started");
@@ -240,6 +250,7 @@ export class UnavailableObjectStorage implements ObjectStorage {
   openPrivateRead(): Promise<Readable> { return Promise.reject(this.unavailable()); }
   assertImmutableVersioning(): Promise<void> { return Promise.reject(this.unavailable()); }
   delete(): Promise<void> { return Promise.reject(this.unavailable()); }
+  write(): Promise<void> { return Promise.reject(this.unavailable()); }
   createMultipart(): Promise<{ uploadId: string }> { return Promise.reject(this.unavailable()); }
   signedPart(): Promise<SignedObjectRequest> { return Promise.reject(this.unavailable()); }
   listParts(): Promise<Array<{ partNumber: number; size: number; etag: string }>> { return Promise.reject(this.unavailable()); }
@@ -306,6 +317,7 @@ export class FakeObjectStorage implements ObjectStorage {
         "Dataset import storage must have object versioning enabled",
       );
   }
+  async write(input: { key: string; mime: string; bytes: Buffer }) { this.put(input.key, { bytes: input.bytes, mime: input.mime, checksum: "" }); }
   readonly uploads = new Map<string, { key: string; mime: string; parts: Map<number, Uint8Array> }>();
   private nextUpload = 1;
   async createMultipart(input: { key: string; mime: string }) {

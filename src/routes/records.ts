@@ -1,0 +1,76 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { contract } from "../contracts/route.js";
+import * as s from "../contracts/schemas.js";
+import { EVIDENCE_MAX_BYTES } from "../modules/records/evidence-store.js";
+import { incidentKinds, records } from "../modules/records/service.js";
+
+/** Records (ADR 035), under /organizations/:organizationId/records. No route takes a user id: the subject is the signed-in person. */
+const tag = "Records";
+const base = "/organizations/:organizationId/records";
+const read = { scope: "records:self:read" } as const;
+const write = { scope: "records:self:write" } as const;
+const limited = { rateLimit: 60, perSession: true } as const;
+
+const kind = z.enum(incidentKinds);
+const fields = { occurredAt: z.string().datetime().nullable().optional(), channel: z.string().max(100).nullable().optional(), description: z.string().max(4000).nullable().optional() };
+const incident = z.object({ id: s.id, kind: z.string(), occurredAt: s.date.nullable(), channel: z.string().nullable(), description: z.string().nullable(), createdAt: s.date, updatedAt: s.date, evidenceCount: z.number().int() });
+const evidence = z.object({ id: s.id, incidentId: s.id.nullable(), mime: z.string(), size: z.number().int(), sha256: z.string(), createdAt: s.date });
+const alert = z.object({ id: s.id, createdAt: s.date });
+const resource = z.object({ id: s.id, title: z.string(), description: z.string(), contact: z.string().nullable(), url: z.string().nullable() });
+const susState = z.object({ score: z.number().nullable(), answeredAt: s.date.nullable() });
+const deleted = z.object({ deleted: z.literal(true) });
+const incidentParams = s.orgParams.extend({ incidentId: s.id });
+const evidenceParams = s.orgParams.extend({ evidenceId: s.id });
+const resourceParams = s.orgParams.extend({ resourceId: s.id });
+const httpsUrl = z.string().url().max(500).regex(/^https:/);
+
+export async function recordRoutes(app: FastifyInstance) {
+  contract(app, { method: "GET", url: `${base}/incidents`, tag, summary: "The caller's own incident records", service: read, params: s.orgParams, response: z.array(incident),
+    run: ({ user, params }) => records.incidents(user.id, params.organizationId) });
+  contract(app, { method: "POST", url: `${base}/incidents`, tag, status: 201, ...limited, summary: "Record what happened (membership and current consent required)", service: write, params: s.orgParams,
+    body: z.object({ kind, ...fields, captureSeconds: z.number().int().min(0).max(3600).optional() }).strict(), response: incident,
+    run: ({ user, params, body }) => records.createIncident(user.id, params.organizationId, body) });
+  contract(app, { method: "PATCH", url: `${base}/incidents/:incidentId`, tag, ...limited, summary: "Add or change details of an own record", service: write, params: incidentParams,
+    body: z.object({ kind: kind.optional(), ...fields }).strict(), response: incident,
+    run: ({ user, params, body }) => records.updateIncident(user.id, params.organizationId, params.incidentId, body) });
+  contract(app, { method: "DELETE", url: `${base}/incidents/:incidentId`, tag, ...limited, summary: "Permanently delete an own record and its files", service: write, params: incidentParams, response: deleted,
+    run: ({ user, params }) => records.deleteIncident(user.id, params.organizationId, params.incidentId) });
+
+  contract(app, { method: "GET", url: `${base}/evidence`, tag, summary: "The caller's own evidence files (metadata only)", service: read, params: s.orgParams, response: z.array(evidence),
+    run: ({ user, params }) => records.evidence(user.id, params.organizationId) });
+  // Raw bytes, scoped parser: every JSON route keeps its 32 KiB body limit.
+  await app.register(async (scope) => {
+    scope.addContentTypeParser(["image/jpeg", "image/png", "image/webp", "application/pdf"], { parseAs: "buffer", bodyLimit: EVIDENCE_MAX_BYTES + 1024 }, (_request, body, done) => done(null, body));
+    contract(scope, { method: "POST", url: `${base}/evidence`, tag, status: 201, rateLimit: 20, perSession: true, summary: "Upload one file (raw body: JPEG, PNG, WebP or PDF); scanned before it is stored", service: write,
+      params: s.orgParams, query: z.object({ incidentId: s.id.optional() }).strict(), response: evidence,
+      run: ({ user, params, query, request }) => records.addEvidence(user.id, params.organizationId, { data: request.body as Buffer, ...(query.incidentId ? { incidentId: query.incidentId } : {}) }) });
+  });
+  contract(app, { method: "GET", url: `${base}/evidence/:evidenceId/content`, tag, ...limited, summary: "Download an own file (base64), verified against its SHA-256", service: read, params: evidenceParams,
+    response: z.object({ mime: z.string(), sha256: z.string(), data: z.string() }),
+    run: ({ user, params }) => records.evidenceContent(user.id, params.organizationId, params.evidenceId) });
+  contract(app, { method: "DELETE", url: `${base}/evidence/:evidenceId`, tag, ...limited, summary: "Permanently delete an own file", service: write, params: evidenceParams, response: deleted,
+    run: ({ user, params }) => records.deleteEvidence(user.id, params.organizationId, params.evidenceId) });
+
+  contract(app, { method: "GET", url: `${base}/alerts`, tag, summary: "The caller's own alert rehearsals", service: read, params: s.orgParams, response: z.array(alert),
+    run: ({ user, params }) => records.alerts(user.id, params.organizationId) });
+  contract(app, { method: "POST", url: `${base}/alerts`, tag, status: 201, rateLimit: 20, perSession: true, summary: "Rehearse a discreet alert. SIMULATED: nothing is sent to anyone", service: write, params: s.orgParams, response: alert,
+    run: ({ user, params }) => records.simulateAlert(user.id, params.organizationId) });
+
+  contract(app, { method: "GET", url: `${base}/support`, tag, summary: "The organization's support directory (membership required)", service: read, params: s.orgParams, response: z.array(resource),
+    run: ({ user, params }) => records.support(user.id, params.organizationId) });
+  contract(app, { method: "POST", url: `${base}/support`, tag, status: 201, ...limited, summary: "Add a support resource (needs support.manage)", service: { scope: "support:manage" }, params: s.orgParams,
+    body: z.object({ title: z.string().trim().min(1).max(120), description: z.string().trim().min(1).max(600), contact: z.string().max(200).nullable().optional(), url: httpsUrl.nullable().optional() }).strict(), response: resource,
+    run: ({ user, params, body }) => records.addSupport(user.id, params.organizationId, body) });
+  contract(app, { method: "DELETE", url: `${base}/support/:resourceId`, tag, ...limited, summary: "Remove a support resource (needs support.manage)", service: { scope: "support:manage" }, params: resourceParams, response: deleted,
+    run: ({ user, params }) => records.deleteSupport(user.id, params.organizationId, params.resourceId) });
+
+  contract(app, { method: "GET", url: `${base}/sus/me`, tag, summary: "The caller's latest usability score", service: read, params: s.orgParams, response: susState,
+    run: ({ user, params }) => records.mySus(user.id, params.organizationId) });
+  contract(app, { method: "POST", url: `${base}/sus`, tag, status: 201, rateLimit: 10, perSession: true, summary: "Answer the System Usability Scale (membership and current consent required)", service: write, params: s.orgParams,
+    body: z.object({ answers: z.array(z.number().int().min(1).max(5)).length(10) }).strict(), response: susState,
+    run: ({ user, params, body }) => records.answerSus(user.id, params.organizationId, body.answers) });
+  contract(app, { method: "GET", url: `${base}/research`, tag, summary: "Suppressed aggregate for the study: no identifiers, no free text (needs research.summary.read)", service: { scope: "research:summary:read" }, params: s.orgParams,
+    response: z.object({ minimumGroupSize: z.number().int(), participants: z.number().int().nullable(), incidents: z.number().int().nullable(), medianCaptureSeconds: z.number().nullable(), susResponses: z.number().int().nullable(), susAverage: z.number().nullable() }),
+    run: ({ user, params }) => records.research(user.id, params.organizationId) });
+}

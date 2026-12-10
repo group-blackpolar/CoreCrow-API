@@ -7734,6 +7734,1982 @@ paths:
                 required:
                   - error
                 additionalProperties: false
+  /v1/organizations/{organizationId}/records/incidents:
+    get:
+      summary: The caller's own incident records
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    kind:
+                      type: string
+                    occurredAt:
+                      type: string
+                      format: date-time
+                      nullable: true
+                    channel:
+                      type: string
+                      nullable: true
+                    description:
+                      type: string
+                      nullable: true
+                    createdAt:
+                      type: string
+                      format: date-time
+                    updatedAt:
+                      type: string
+                      format: date-time
+                    evidenceCount:
+                      type: integer
+                  required:
+                    - id
+                    - kind
+                    - occurredAt
+                    - channel
+                    - description
+                    - createdAt
+                    - updatedAt
+                    - evidenceCount
+                  additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+    post:
+      summary: Record what happened (membership and current consent required)
+      tags:
+        - Records
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind:
+                  type: string
+                  enum:
+                    - mensajes
+                    - amenazas
+                    - difusion
+                    - suplantacion
+                    - acoso
+                    - otra
+                occurredAt:
+                  type: string
+                  format: date-time
+                  nullable: true
+                channel:
+                  type: string
+                  maxLength: 100
+                  nullable: true
+                description:
+                  type: string
+                  maxLength: 4000
+                  nullable: true
+                captureSeconds:
+                  type: integer
+                  minimum: 0
+                  maximum: 3600
+              required:
+                - kind
+              additionalProperties: false
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "201":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  kind:
+                    type: string
+                  occurredAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+                  channel:
+                    type: string
+                    nullable: true
+                  description:
+                    type: string
+                    nullable: true
+                  createdAt:
+                    type: string
+                    format: date-time
+                  updatedAt:
+                    type: string
+                    format: date-time
+                  evidenceCount:
+                    type: integer
+                required:
+                  - id
+                  - kind
+                  - occurredAt
+                  - channel
+                  - description
+                  - createdAt
+                  - updatedAt
+                  - evidenceCount
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/records/incidents/{incidentId}:
+    patch:
+      summary: Add or change details of an own record
+      tags:
+        - Records
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind:
+                  type: string
+                  enum:
+                    - mensajes
+                    - amenazas
+                    - difusion
+                    - suplantacion
+                    - acoso
+                    - otra
+                occurredAt:
+                  type: string
+                  format: date-time
+                  nullable: true
+                channel:
+                  type: string
+                  maxLength: 100
+                  nullable: true
+                description:
+                  type: string
+                  maxLength: 4000
+                  nullable: true
+              additionalProperties: false
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: incidentId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  kind:
+                    type: string
+                  occurredAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+                  channel:
+                    type: string
+                    nullable: true
+                  description:
+                    type: string
+                    nullable: true
+                  createdAt:
+                    type: string
+                    format: date-time
+                  updatedAt:
+                    type: string
+                    format: date-time
+                  evidenceCount:
+                    type: integer
+                required:
+                  - id
+                  - kind
+                  - occurredAt
+                  - channel
+                  - description
+                  - createdAt
+                  - updatedAt
+                  - evidenceCount
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+    delete:
+      summary: Permanently delete an own record and its files
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: incidentId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - deleted
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/records/evidence:
+    get:
+      summary: The caller's own evidence files (metadata only)
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    incidentId:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                      nullable: true
+                    mime:
+                      type: string
+                    size:
+                      type: integer
+                    sha256:
+                      type: string
+                    createdAt:
+                      type: string
+                      format: date-time
+                  required:
+                    - id
+                    - incidentId
+                    - mime
+                    - size
+                    - sha256
+                    - createdAt
+                  additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+    post:
+      summary: "Upload one file (raw body: JPEG, PNG, WebP or PDF); scanned before it
+        is stored"
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: query
+          name: incidentId
+          required: false
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "201":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  incidentId:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                    nullable: true
+                  mime:
+                    type: string
+                  size:
+                    type: integer
+                  sha256:
+                    type: string
+                  createdAt:
+                    type: string
+                    format: date-time
+                required:
+                  - id
+                  - incidentId
+                  - mime
+                  - size
+                  - sha256
+                  - createdAt
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/records/evidence/{evidenceId}/content:
+    get:
+      summary: Download an own file (base64), verified against its SHA-256
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: evidenceId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mime:
+                    type: string
+                  sha256:
+                    type: string
+                  data:
+                    type: string
+                required:
+                  - mime
+                  - sha256
+                  - data
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/records/evidence/{evidenceId}:
+    delete:
+      summary: Permanently delete an own file
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: evidenceId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - deleted
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/records/alerts:
+    get:
+      summary: The caller's own alert rehearsals
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    createdAt:
+                      type: string
+                      format: date-time
+                  required:
+                    - id
+                    - createdAt
+                  additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+    post:
+      summary: "Rehearse a discreet alert. SIMULATED: nothing is sent to anyone"
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "201":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  createdAt:
+                    type: string
+                    format: date-time
+                required:
+                  - id
+                  - createdAt
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/records/support:
+    get:
+      summary: The organization's support directory (membership required)
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    title:
+                      type: string
+                    description:
+                      type: string
+                    contact:
+                      type: string
+                      nullable: true
+                    url:
+                      type: string
+                      nullable: true
+                  required:
+                    - id
+                    - title
+                    - description
+                    - contact
+                    - url
+                  additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+    post:
+      summary: Add a support resource (needs support.manage)
+      tags:
+        - Records
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                description:
+                  type: string
+                  minLength: 1
+                  maxLength: 600
+                contact:
+                  type: string
+                  maxLength: 200
+                  nullable: true
+                url:
+                  type: string
+                  format: uri
+                  maxLength: 500
+                  pattern: "^https:"
+                  nullable: true
+              required:
+                - title
+                - description
+              additionalProperties: false
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "201":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  title:
+                    type: string
+                  description:
+                    type: string
+                  contact:
+                    type: string
+                    nullable: true
+                  url:
+                    type: string
+                    nullable: true
+                required:
+                  - id
+                  - title
+                  - description
+                  - contact
+                  - url
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/records/support/{resourceId}:
+    delete:
+      summary: Remove a support resource (needs support.manage)
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: resourceId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - deleted
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/records/sus/me:
+    get:
+      summary: The caller's latest usability score
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  score:
+                    type: number
+                    nullable: true
+                  answeredAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+                required:
+                  - score
+                  - answeredAt
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/records/sus:
+    post:
+      summary: Answer the System Usability Scale (membership and current consent
+        required)
+      tags:
+        - Records
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                answers:
+                  type: array
+                  items:
+                    type: integer
+                    minimum: 1
+                    maximum: 5
+                  minItems: 10
+                  maxItems: 10
+              required:
+                - answers
+              additionalProperties: false
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "201":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  score:
+                    type: number
+                    nullable: true
+                  answeredAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+                required:
+                  - score
+                  - answeredAt
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/records/research:
+    get:
+      summary: "Suppressed aggregate for the study: no identifiers, no free text
+        (needs research.summary.read)"
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+        - serviceToken: []
+          delegatedSession: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  minimumGroupSize:
+                    type: integer
+                  participants:
+                    type: integer
+                    nullable: true
+                  incidents:
+                    type: integer
+                    nullable: true
+                  medianCaptureSeconds:
+                    type: number
+                    nullable: true
+                  susResponses:
+                    type: integer
+                    nullable: true
+                  susAverage:
+                    type: number
+                    nullable: true
+                required:
+                  - minimumGroupSize
+                  - participants
+                  - incidents
+                  - medianCaptureSeconds
+                  - susResponses
+                  - susAverage
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
   /v1/organizations/{organizationId}/evaluations/available:
     get:
       summary: Evaluations assigned to the caller (needs evaluations.take)
@@ -46537,6 +48513,8 @@ paths:
                         - consents.documents.publish
                         - consents.status.read
                         - consents.summary.read
+                        - support.manage
+                        - research.summary.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -46714,6 +48692,8 @@ paths:
                           - consents.documents.publish
                           - consents.status.read
                           - consents.summary.read
+                          - support.manage
+                          - research.summary.read
                           - security.overview.view
                           - security.devices.view
                           - security.devices.revoke
@@ -47074,6 +49054,8 @@ paths:
                           - consents.documents.publish
                           - consents.status.read
                           - consents.summary.read
+                          - support.manage
+                          - research.summary.read
                           - security.overview.view
                           - security.devices.view
                           - security.devices.revoke
@@ -47269,6 +49251,8 @@ paths:
                       - consents.documents.publish
                       - consents.status.read
                       - consents.summary.read
+                      - support.manage
+                      - research.summary.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -47397,6 +49381,8 @@ paths:
                         - consents.documents.publish
                         - consents.status.read
                         - consents.summary.read
+                        - support.manage
+                        - research.summary.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -48355,6 +50341,8 @@ paths:
                     - consents.documents.publish
                     - consents.status.read
                     - consents.summary.read
+                    - support.manage
+                    - research.summary.read
                     - security.overview.view
                     - security.devices.view
                     - security.devices.revoke
@@ -48432,6 +50420,8 @@ paths:
                       - consents.documents.publish
                       - consents.status.read
                       - consents.summary.read
+                      - support.manage
+                      - research.summary.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -48574,6 +50564,8 @@ paths:
               - consents.documents.publish
               - consents.status.read
               - consents.summary.read
+              - support.manage
+              - research.summary.read
               - security.overview.view
               - security.devices.view
               - security.devices.revoke
@@ -48758,6 +50750,8 @@ paths:
                       - consents.documents.publish
                       - consents.status.read
                       - consents.summary.read
+                      - support.manage
+                      - research.summary.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -48986,6 +50980,8 @@ paths:
                         - consents.documents.publish
                         - consents.status.read
                         - consents.summary.read
+                        - support.manage
+                        - research.summary.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -49326,6 +51322,8 @@ paths:
                       - consents.documents.publish
                       - consents.status.read
                       - consents.summary.read
+                      - support.manage
+                      - research.summary.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -49539,6 +51537,8 @@ paths:
                         - consents.documents.publish
                         - consents.status.read
                         - consents.summary.read
+                        - support.manage
+                        - research.summary.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -49716,6 +51716,8 @@ paths:
                           - consents.documents.publish
                           - consents.status.read
                           - consents.summary.read
+                          - support.manage
+                          - research.summary.read
                           - security.overview.view
                           - security.devices.view
                           - security.devices.revoke
@@ -49889,6 +51891,8 @@ paths:
                       - consents.documents.publish
                       - consents.status.read
                       - consents.summary.read
+                      - support.manage
+                      - research.summary.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -49996,6 +52000,8 @@ paths:
                         - consents.documents.publish
                         - consents.status.read
                         - consents.summary.read
+                        - support.manage
+                        - research.summary.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -50169,6 +52175,8 @@ paths:
                       - consents.documents.publish
                       - consents.status.read
                       - consents.summary.read
+                      - support.manage
+                      - research.summary.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -50283,6 +52291,8 @@ paths:
                         - consents.documents.publish
                         - consents.status.read
                         - consents.summary.read
+                        - support.manage
+                        - research.summary.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -50746,6 +52756,8 @@ paths:
                             - consents.documents.publish
                             - consents.status.read
                             - consents.summary.read
+                            - support.manage
+                            - research.summary.read
                             - security.overview.view
                             - security.devices.view
                             - security.devices.revoke
@@ -51026,6 +53038,8 @@ paths:
                     - consents.documents.publish
                     - consents.status.read
                     - consents.summary.read
+                    - support.manage
+                    - research.summary.read
                     - security.overview.view
                     - security.devices.view
                     - security.devices.revoke
@@ -51157,6 +53171,8 @@ paths:
                     - consents.documents.publish
                     - consents.status.read
                     - consents.summary.read
+                    - support.manage
+                    - research.summary.read
                     - security.overview.view
                     - security.devices.view
                     - security.devices.revoke
@@ -51238,6 +53254,8 @@ paths:
                       - consents.documents.publish
                       - consents.status.read
                       - consents.summary.read
+                      - support.manage
+                      - research.summary.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -51380,6 +53398,8 @@ paths:
               - consents.documents.publish
               - consents.status.read
               - consents.summary.read
+              - support.manage
+              - research.summary.read
               - security.overview.view
               - security.devices.view
               - security.devices.revoke
@@ -52315,6 +54335,8 @@ paths:
                         - consents.documents.publish
                         - consents.status.read
                         - consents.summary.read
+                        - support.manage
+                        - research.summary.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke

@@ -9,6 +9,12 @@ export const serviceScopes = [
   "session:revoke",
   "consents:self:read",
   "consents:self:write",
+  /** ADR 035: the person's own incident records, evidence, simulated alerts and questionnaire; reading the support directory. */
+  "records:self:read",
+  "records:self:write",
+  /** ADR 035: the only two management capabilities a service may carry. The person's own permission is still required. */
+  "support:manage",
+  "research:summary:read",
   /** Lets the service state the person's network address (rate limits and organization network rules). Audited. */
   "client-ip:assert",
 ] as const;

@@ -2331,3 +2331,72 @@ model DelegatedSession {
   @@index([serviceId, userId, createdAt])
   @@index([idleExpiresAt])
 }
+
+/// ADR 035. A person's own record of what happened. Hard-deleted on request; audit rows keep identifiers only.
+model Incident {
+  id             String    @id @default(cuid())
+  organizationId String
+  userId         String
+  kind           String
+  occurredAt     DateTime?
+  channel        String?
+  description    String?
+  /// Seconds the person took to register it (RNF-01 measurement); null when unknown.
+  captureSeconds Int?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([id, organizationId, userId])
+  @@index([organizationId, userId, createdAt])
+}
+
+/// Bytes live in private object storage; this row holds the reference and the SHA-256 taken at capture (integrity, not legal validity).
+model IncidentEvidence {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String
+  incidentId     String?
+  objectKey      String   @unique
+  mime           String
+  size           Int
+  sha256         String
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, userId, createdAt])
+  @@index([incidentId])
+}
+
+/// A rehearsal of a discreet alert. Nothing is ever sent to anyone.
+model SimulatedAlert {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, userId, createdAt])
+}
+
+model SupportResource {
+  id             String   @id @default(cuid())
+  organizationId String
+  title          String
+  description    String
+  contact        String?
+  url            String?
+  createdBy      String
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+}
+
+/// One System Usability Scale questionnaire (10 answers, 1-5) and its 0-100 score.
+model SusResponse {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String
+  answers        Int[]
+  score          Float
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, userId, createdAt])
+}
