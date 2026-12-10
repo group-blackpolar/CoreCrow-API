@@ -3,6 +3,7 @@ import { documentRoutes } from "./documents.js";
 import { aiRoutes } from "./ai.js";
 import { consentRoutes } from "./consents.js";
 import { serviceAuthRoutes } from "./service-auth.js";
+import { recordRoutes } from "./records.js";
 import { evaluationRoutes } from "./evaluations.js";
 import { evaluationCategoryRoutes } from "./evaluation-categories.js";
 import { securityAccessRoutes } from "./security-access.js";
@@ -19,6 +20,7 @@ export async function v1Routes(app: FastifyInstance) {
   await app.register(aiRoutes);
   await app.register(consentRoutes);
   await app.register(serviceAuthRoutes);
+  await app.register(recordRoutes);
   await app.register(evaluationRoutes);
   await app.register(evaluationCategoryRoutes);
   await app.register(securityAccessRoutes);

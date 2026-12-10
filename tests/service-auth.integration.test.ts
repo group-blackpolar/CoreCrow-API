@@ -110,6 +110,14 @@ test("service-auth: token endpoint, delegated sessions, authority intersection, 
     await assert.rejects(serviceAdmin.addCredential({ serviceId: bff.id, kid: "priv", alg: "ES256", publicJwk: { ...bffKey.publicJwk, d: "AAAA" }, expiresAt: new Date(Date.now() + 86_400_000) }), /public keys/i);
   });
 
+  await t.test("the operator can widen a service ceiling; unknown scopes are refused", async () => {
+    const service = await serviceAdmin.create({ slug: `widen-${prefix}`, name: "Widen", environment: "local", scopes: ["session:create"] });
+    await assert.rejects(serviceAdmin.grant({ serviceId: service.id, organizationId: org, scopes: ["session:validate"] }), /ceiling/i);
+    await assert.rejects(serviceAdmin.setScopes(service.id, ["everything"]), /Unknown scope/);
+    await serviceAdmin.setScopes(service.id, ["session:create", "session:validate"]);
+    await serviceAdmin.grant({ serviceId: service.id, organizationId: org, scopes: ["session:validate"] });
+  });
+
   await t.test("key rotation overlap, then revoking the old key stops it at once", async () => {
     const second = await keypair();
     await serviceAdmin.addCredential({ serviceId: bff.id, kid: "k2", alg: "ES256", publicJwk: second.publicJwk, expiresAt: new Date(Date.now() + 86_400_000) });

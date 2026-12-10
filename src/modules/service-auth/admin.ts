@@ -46,6 +46,12 @@ export const serviceAdmin = {
     await prisma.serviceOrganizationGrant.update({ where: { serviceId_organizationId: { serviceId, organizationId } }, data: { revokedAt: new Date() } });
     await audit("service.admin.grant.revoke", serviceId, { organizationId });
   },
+  /** Replaces the service ceiling (when the product gains capabilities). Organization grants are changed separately with `grant`. */
+  async setScopes(serviceId: string, scopes: string[]) {
+    const maxScopes = scopesOf(scopes);
+    await prisma.serviceIdentity.update({ where: { id: serviceId }, data: { maxScopes } });
+    await audit("service.admin.scopes", serviceId, { scopes: maxScopes });
+  },
   /** Suspend/revoke takes effect on the next request (tokens are looked up in PostgreSQL every time) and ends its delegated sessions. */
   async setStatus(serviceId: string, status: "ACTIVE" | "SUSPENDED" | "REVOKED") {
     await prisma.serviceIdentity.update({ where: { id: serviceId }, data: { status } });
