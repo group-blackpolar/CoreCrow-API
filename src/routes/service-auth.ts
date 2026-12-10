@@ -35,7 +35,7 @@ export async function serviceAuthRoutes(app: FastifyInstance) {
     run: ({ body, request }) => login(request, body),
   });
   contract(app, {
-    method: "GET", url: "/service/sessions/current", tag, public: true, security: delegatedSecurity, rateLimit: 600,
+    method: "GET", url: "/service/sessions/current", tag, public: true, security: delegatedSecurity, rateLimit: 600, perSession: true,
     summary: "Validate a delegated session (scope session:validate): the person plus role and effective permissions in each organization granted to this service",
     response: z.object({
       user: person,
@@ -45,7 +45,7 @@ export async function serviceAuthRoutes(app: FastifyInstance) {
     run: ({ request }) => current(request),
   });
   contract(app, {
-    method: "POST", url: "/service/sessions/revoke", tag, public: true, security: delegatedSecurity, rateLimit: 120,
+    method: "POST", url: "/service/sessions/revoke", tag, public: true, security: delegatedSecurity, rateLimit: 120, perSession: true,
     summary: "End a delegated session (scope session:revoke); 200 = revoked, 404 = it was not (or no longer) valid",
     response: z.object({ revoked: z.literal(true) }),
     run: ({ request }) => revoke(request),

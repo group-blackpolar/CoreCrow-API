@@ -27,3 +27,16 @@ test("a class behind one IP: each session has its own allowance, and anonymous c
   assert.deepEqual([await hit({ cookie: cookie(B) }), await hit({ cookie: cookie(B) }), await hit({ cookie: cookie(B) })], [200, 200, 200], "another student on the same IP is not throttled by the first");
   assert.deepEqual([await hit(), await hit(), await hit(), await hit()], [200, 200, 200, 429], "no session: the IP bucket");
 });
+
+test("a service route without its own limit still counts per person, not per BFF address (CR-10)", async () => {
+  const { default: Fastify } = await import("fastify");
+  const { z } = await import("zod");
+  const { contract } = await import("../src/contracts/route.js");
+  const app = Fastify();
+  const keys: unknown[] = [];
+  app.addHook("onRoute", (route) => keys.push((route.config as { rateLimit?: { keyGenerator?: unknown } }).rateLimit?.keyGenerator));
+  contract(app, { method: "GET", url: "/x", tag: "t", summary: "s", response: z.object({}), service: { scope: "consents:self:read" }, run: async () => ({}) });
+  await app.ready();
+  assert.ok(keys.length > 0 && keys.every((key) => key === sessionBucket));
+  await app.close();
+});

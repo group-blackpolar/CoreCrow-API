@@ -75,7 +75,8 @@ export function contract<
     method: options.method,
     url: options.url,
     config: {
-      ...(options.rateLimit ? { rateLimit: { max: options.rateLimit, timeWindow: "1 minute", ...(options.perSession || options.service ? { keyGenerator: sessionBucket } : {}) } } : {}),
+      // Service routes are always counted per person: without this they would share one bucket for the whole BFF address (CR-10).
+      ...(options.rateLimit || options.service ? { rateLimit: { max: options.rateLimit ?? 100, timeWindow: "1 minute", ...(options.perSession || options.service ? { keyGenerator: sessionBucket } : {}) } } : {}),
       ...(options.service ? { service: options.service } : {}),
     },
     schema: {
