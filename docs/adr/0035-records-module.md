@@ -11,6 +11,7 @@ CoreCrow owns incidents, evidence files, simulated alerts, the support directory
 - Deletion is physical (rows and object versions). Audit rows keep identifiers only.
 - Evidence: at most 5 MiB and 20 files per person; JPEG, PNG, WebP or PDF by file signature; scanned by ClamAV before storage; stored in the private bucket under `records-evidence/`; SHA-256 verified on every download. Scanner or storage unavailable means 503.
 - Alerts are rehearsals. There is no recipient anywhere.
+- Usability-protocol timings (alert, evidence upload, finding support) are stored as seconds per task, next to `Incident.captureSeconds`, and only their medians are read back.
 - The research view is aggregate only and withholds every figure backed by fewer than 5 people.
 
 ## Amendment to ADR 034

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { contract } from "../contracts/route.js";
 import * as s from "../contracts/schemas.js";
 import { EVIDENCE_MAX_BYTES } from "../modules/records/evidence-store.js";
-import { incidentKinds, records } from "../modules/records/service.js";
+import { incidentKinds, records, timedTasks } from "../modules/records/service.js";
 
 /** Records (ADR 035), under /organizations/:organizationId/records. No route takes a user id: the subject is the signed-in person. */
 const tag = "Records";
@@ -70,7 +70,10 @@ export async function recordRoutes(app: FastifyInstance) {
   contract(app, { method: "POST", url: `${base}/sus`, tag, status: 201, rateLimit: 10, perSession: true, summary: "Answer the System Usability Scale (membership and current consent required)", service: write, params: s.orgParams,
     body: z.object({ answers: z.array(z.number().int().min(1).max(5)).length(10) }).strict(), response: susState,
     run: ({ user, params, body }) => records.answerSus(user.id, params.organizationId, body.answers) });
+  contract(app, { method: "POST", url: `${base}/timings`, tag, status: 201, ...limited, summary: "How many seconds one usability-protocol task took (membership and current consent required)", service: write, params: s.orgParams,
+    body: z.object({ task: z.enum(timedTasks), seconds: z.number().int().min(0).max(3600) }).strict(), response: z.object({ recorded: z.literal(true) }),
+    run: ({ user, params, body }) => records.recordTiming(user.id, params.organizationId, body.task, body.seconds) });
   contract(app, { method: "GET", url: `${base}/research`, tag, summary: "Suppressed aggregate for the study: no identifiers, no free text (needs research.summary.read)", service: { scope: "research:summary:read" }, params: s.orgParams,
-    response: z.object({ minimumGroupSize: z.number().int(), participants: z.number().int().nullable(), incidents: z.number().int().nullable(), medianCaptureSeconds: z.number().nullable(), susResponses: z.number().int().nullable(), susAverage: z.number().nullable() }),
+    response: z.object({ minimumGroupSize: z.number().int(), participants: z.number().int().nullable(), incidents: z.number().int().nullable(), medianCaptureSeconds: z.number().nullable(), susResponses: z.number().int().nullable(), susAverage: z.number().nullable(), taskMedianSeconds: z.object({ alerta: z.number().nullable(), evidencia: z.number().nullable(), apoyo: z.number().nullable() }) }),
     run: ({ user, params }) => records.research(user.id, params.organizationId) });
 }

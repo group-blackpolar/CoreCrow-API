@@ -15,6 +15,8 @@ import { median, susScore } from "./sus.js";
  * deleting one's own never does, so withdrawing consent cannot trap data. Audit rows carry identifiers only.
  */
 export const CONSENT_PURPOSE = "pilot-research";
+/** Timed tasks of the usability protocol besides recording an incident (that one is `Incident.captureSeconds`). */
+export const timedTasks = ["alerta", "evidencia", "apoyo"] as const;
 export const incidentKinds = ["mensajes", "amenazas", "difusion", "suplantacion", "acoso", "otra"] as const;
 const LIST_LIMIT = 100; // ponytail: no pagination; a pilot participant will not pass this. Add a cursor if one does.
 
@@ -195,6 +197,15 @@ export const records = {
     });
   },
 
+  /** Stores how long one protocol task took. No content, and the person is never exposed: only medians are read back. */
+  recordTiming(userId: string, organizationId: string, task: (typeof timedTasks)[number], seconds: number) {
+    return transaction(async (tx) => {
+      await writable(tx, userId, organizationId);
+      await tx.taskTiming.create({ data: { ...own(userId, organizationId), task, seconds } });
+      return { recorded: true as const };
+    });
+  },
+
   /**
    * Aggregate only. Every figure is withheld (null) unless at least MINIMUM_GROUP_SIZE different people are behind it, and the
    * server owns that threshold. No identifiers, no free text, no per-person rows.
@@ -204,6 +215,7 @@ export const records = {
       await authorize(tx, userId, organizationId, "research.summary.read");
       const incidents = await tx.incident.findMany({ where: { organizationId }, select: { userId: true, captureSeconds: true } });
       const sus = await tx.susResponse.findMany({ where: { organizationId }, select: { userId: true, score: true }, orderBy: { createdAt: "asc" } });
+      const timings = await tx.taskTiming.findMany({ where: { organizationId }, select: { userId: true, task: true, seconds: true } });
       const people = (rows: { userId: string }[]) => new Set(rows.map((r) => r.userId)).size;
       const enough = (rows: { userId: string }[]) => people(rows) >= MINIMUM_GROUP_SIZE;
       const latestSus = [...new Map(sus.map((r) => [r.userId, r.score])).values()];
@@ -216,6 +228,10 @@ export const records = {
         medianCaptureSeconds: enough(timed) ? median(timed.map((r) => r.captureSeconds!)) : null,
         susResponses: enough(sus) ? latestSus.length : null,
         susAverage: enough(sus) ? Math.round((latestSus.reduce((a, b) => a + b, 0) / latestSus.length) * 10) / 10 : null,
+        taskMedianSeconds: Object.fromEntries(timedTasks.map((task) => {
+          const rows = timings.filter((r) => r.task === task);
+          return [task, enough(rows) ? median(rows.map((r) => r.seconds)) : null];
+        })) as Record<(typeof timedTasks)[number], number | null>,
       };
     });
   },
