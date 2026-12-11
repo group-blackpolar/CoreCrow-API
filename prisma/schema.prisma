@@ -2390,6 +2390,18 @@ model SupportResource {
 }
 
 /// One System Usability Scale questionnaire (10 answers, 1-5) and its 0-100 score.
+/// Seconds a person took for one task of the usability protocol (ADR 035). Only medians leave the server.
+model TaskTiming {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String
+  task           String
+  seconds        Int
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, task])
+}
+
 model SusResponse {
   id             String   @id @default(cuid())
   organizationId String

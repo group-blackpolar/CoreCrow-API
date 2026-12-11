@@ -125,5 +125,8 @@ test("records: own-only access, consent gate, evidence lifecycle, support permis
     const summary = status(await call("GET", `${base}/research`, owner.cookie), 200);
     assert.equal(summary.susAverage, null);
     assert.equal(summary.incidents, null);
+    status(await call("POST", `${base}/timings`, ana.cookie, { task: "alerta", seconds: 7 }), 201);
+    code(await call("POST", `${base}/timings`, ana.cookie, { task: "otra", seconds: 7 }), 400, "VALIDATION_ERROR");
+    assert.deepEqual(status(await call("GET", `${base}/research`, owner.cookie), 200).taskMedianSeconds, { alerta: null, evidencia: null, apoyo: null });
   });
 });
