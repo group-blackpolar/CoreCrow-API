@@ -14,7 +14,7 @@ The Project-1D pilot becomes a public test, joined from a QR code at a conferenc
 - The response is a delegated handle, as for a password sign-in. Its idle window is 90 days, sliding, with a 180-day absolute limit (`DelegatedSession.idleSeconds` overrides the service default per session). The device that keeps the handle *is* the account. Losing the cookie loses the account, and the records stay owned by it.
 - Name and declared attributes never enter the audit log: `records.participant.register` carries identifiers only.
 - Records still need the person's own `pilot-research` consent (ADR 035). Registering is not consenting.
-- Abuse limits per service: 5 sign-ups per address per 10 minutes, 30 per address per day, 600 per hour overall. They are per process, like the rest of the channel.
+- Abuse limits per service: 40 sign-ups per address per 10 minutes and 300 per address per day (a conference room shares one NAT address), 600 per hour overall. They are per process, like the rest of the channel.
 
 ## Consequences
 

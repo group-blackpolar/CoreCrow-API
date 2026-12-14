@@ -102,8 +102,8 @@ test("participants: passwordless device-bound sign-up through the service channe
     errorCode(await register({ name: "x", role: "otro" }, randomUUID()), 403, "SERVICE_ORG_NOT_GRANTED");
     errorCode(await call("POST", `/v1/service/organizations/${org}/participants`, { ...auth(), ...browser, cookie }, { name: "x", role: "otro" }), 403, "SERVICE_CHANNEL_NO_COOKIES");
     resetLimiter();
-    for (let i = 0; i < 5; i += 1) status(await register({ name: `Bot ${i}`, role: "otro", clientIp: "203.0.113.9" }), 201);
-    errorCode(await register({ name: "Bot 6", role: "otro", clientIp: "203.0.113.9" }), 429, "RATE_LIMITED");
+    for (let i = 0; i < 40; i += 1) status(await register({ name: `Bot ${i}`, role: "otro", clientIp: "203.0.113.9" }), 201);
+    errorCode(await register({ name: "Bot 41", role: "otro", clientIp: "203.0.113.9" }), 429, "RATE_LIMITED");
     status(await register({ name: "Otra red", role: "profesor", clientIp: "203.0.113.10" }), 201);
   });
 });

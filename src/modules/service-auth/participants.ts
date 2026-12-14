@@ -38,8 +38,9 @@ export async function registerParticipant(request: FastifyRequest, organizationI
   if (input.clientIp && !context.scopes.includes("client-ip:assert")) fail(403, "SCOPE_DENIED", "The service token may not assert client addresses");
   if (input.clientIp && !isIP(input.clientIp)) fail(400, "INVALID_CLIENT_IP", "clientIp must be an IP address");
   const ip = input.clientIp ?? request.ip;
-  // Public, unauthenticated sign-up: bounded per address and per service so a script cannot flood the pilot with accounts.
-  if (!hit(`register:ip:${service.id}:${ip}`, 5, 600_000) || !hit(`register:ip-day:${service.id}:${ip}`, 30, 86_400_000) || !hit(`register:service:${service.id}`, 600, 3_600_000))
+  // Public, unauthenticated sign-up: bounded per address and per service so a script cannot flood the pilot with accounts. A whole
+  // conference room shares one NAT address, so the per-address limits allow a room, not just a person.
+  if (!hit(`register:ip:${service.id}:${ip}`, 40, 600_000) || !hit(`register:ip-day:${service.id}:${ip}`, 300, 86_400_000) || !hit(`register:service:${service.id}`, 600, 3_600_000))
     throw new DomainError(429, "RATE_LIMITED", "Too many sign-ups from this network; try again later");
   const name = input.name.trim().replace(/\s+/g, " ");
   if (!name) fail(400, "VALIDATION_ERROR", "A name is required");
