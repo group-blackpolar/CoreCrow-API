@@ -12743,11 +12743,38 @@
                       "createdAt": {
                         "type": "string",
                         "format": "date-time"
+                      },
+                      "deliveryStatus": {
+                        "type": "string",
+                        "enum": [
+                          "pending",
+                          "processing",
+                          "sent",
+                          "failed",
+                          "not_configured",
+                          "none"
+                        ]
+                      },
+                      "deliveryChannel": {
+                        "type": "string",
+                        "enum": [
+                          "whatsapp",
+                          "email"
+                        ],
+                        "nullable": true
+                      },
+                      "deliverySentAt": {
+                        "type": "string",
+                        "format": "date-time",
+                        "nullable": true
                       }
                     },
                     "required": [
                       "id",
-                      "createdAt"
+                      "createdAt",
+                      "deliveryStatus",
+                      "deliveryChannel",
+                      "deliverySentAt"
                     ],
                     "additionalProperties": false
                   }
@@ -12860,7 +12887,7 @@
         }
       },
       "post": {
-        "summary": "Rehearse a discreet alert. SIMULATED: nothing is sent to anyone",
+        "summary": "Discreet alert (pilot): queues a TEST notice to the team's fixed contact (ADR 037); never to a contact chosen by the person",
         "tags": [
           "Records"
         ],
@@ -12901,11 +12928,38 @@
                     "createdAt": {
                       "type": "string",
                       "format": "date-time"
+                    },
+                    "deliveryStatus": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "processing",
+                        "sent",
+                        "failed",
+                        "not_configured",
+                        "none"
+                      ]
+                    },
+                    "deliveryChannel": {
+                      "type": "string",
+                      "enum": [
+                        "whatsapp",
+                        "email"
+                      ],
+                      "nullable": true
+                    },
+                    "deliverySentAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
                     }
                   },
                   "required": [
                     "id",
-                    "createdAt"
+                    "createdAt",
+                    "deliveryStatus",
+                    "deliveryChannel",
+                    "deliverySentAt"
                   ],
                   "additionalProperties": false
                 }
