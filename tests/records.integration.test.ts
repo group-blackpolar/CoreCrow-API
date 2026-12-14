@@ -129,4 +129,47 @@ test("records: own-only access, consent gate, evidence lifecycle, support permis
     code(await call("POST", `${base}/timings`, ana.cookie, { task: "otra", seconds: 7 }), 400, "VALIDATION_ERROR");
     assert.deepEqual(status(await call("GET", `${base}/research`, owner.cookie), 200).taskMedianSeconds, { alerta: null, evidencia: null, apoyo: null });
   });
+
+  await t.test("ADR 037: an alert queues a test notice to the team's fixed contact; WhatsApp first, email as fallback, retried", async () => {
+    const { processOneTestAlert, deliverTestAlerts } = await import("../src/modules/records/alert-delivery.js");
+    const pending = () => prisma.simulatedAlert.findMany({ where: { deliveryStatus: { in: ["pending", "failed"] } } });
+    // Nothing configured: the alert is recorded, marked not_configured, and nothing is queued.
+    const quiet = status(await call("POST", `${base}/alerts`, ana.cookie), 201);
+    assert.equal(quiet.deliveryStatus, "not_configured");
+    for (const row of await pending()) await prisma.simulatedAlert.update({ where: { id: row.id }, data: { deliveryStatus: "none" } }); // earlier subtests
+
+    process.env.ALERT_TEST_EMAIL_TO = "equipo@blackpolar.test";
+    const before = messages.length;
+    const alert = status(await call("POST", `${base}/alerts`, ana.cookie), 201);
+    assert.equal(alert.deliveryStatus, "pending");
+    await deliverTestAlerts();
+    const sent = await prisma.simulatedAlert.findUniqueOrThrow({ where: { id: alert.id } });
+    assert.deepEqual([sent.deliveryStatus, sent.deliveryChannel, sent.deliveryAttempts], ["sent", "email", 1]);
+    const mail = messages.slice(before).join("\n").replace(/=\r?\n/g, "");
+    assert.match(mail, /ana envi=C3=B3 una alerta discreta \d{1,2} [a-z]{3,4}\.? \d{4}, \d{2}:\d{2}/);
+    assert.match(mail, /To: equipo@blackpolar\.test/);
+    const listed = status(await call("GET", `${base}/alerts`, ana.cookie), 200).find((a: { id: string }) => a.id === alert.id);
+    assert.equal(listed.deliveryChannel, "email");
+
+    const calls: Array<{ to: string; template: string; parameters: string[] }> = [];
+    const whatsapp = (ok: boolean) => ({ to: "50760000000", template: "alerta_prueba", provider: { sendDocument: async () => "", sendTemplate: async (input: { to: string; template: string; parameters: string[] }) => { calls.push(input); if (!ok) throw new Error("down"); return "wamid"; } } });
+    const make = async () => (await prisma.simulatedAlert.create({ data: { organizationId: org, userId: ana.id } })).id;
+    const first = await make();
+    assert.equal(await processOneTestAlert(new Date(), { whatsapp: whatsapp(true), email: "equipo@blackpolar.test" }), true);
+    assert.equal((await prisma.simulatedAlert.findUniqueOrThrow({ where: { id: first } })).deliveryChannel, "whatsapp");
+    assert.equal(calls[0]!.parameters[0], "ana");
+    const second = await make();
+    await processOneTestAlert(new Date(), { whatsapp: whatsapp(false), email: "equipo@blackpolar.test" });
+    assert.equal((await prisma.simulatedAlert.findUniqueOrThrow({ where: { id: second } })).deliveryChannel, "email", "WhatsApp down falls back to email");
+    const third = await make();
+    await processOneTestAlert(new Date(), { whatsapp: whatsapp(false) });
+    const failed = await prisma.simulatedAlert.findUniqueOrThrow({ where: { id: third } });
+    assert.deepEqual([failed.deliveryStatus, failed.deliveryAttempts], ["failed", 1]);
+    assert.ok(failed.deliveryNextAttemptAt! > new Date(), "retried later, with backoff");
+    const audit = await prisma.auditLog.findMany({ where: { organizationId: org, action: { startsWith: "record.alert.deliver" } } });
+    assert.ok(audit.length >= 4);
+    assert.ok(!JSON.stringify(audit).includes("equipo@") && !JSON.stringify(audit).includes("5076"), "audit carries no recipient");
+    delete process.env.ALERT_TEST_EMAIL_TO;
+    await prisma.simulatedAlert.update({ where: { id: third }, data: { deliveryStatus: "none" } });
+  });
 });

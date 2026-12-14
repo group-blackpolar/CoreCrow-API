@@ -16,7 +16,13 @@ const kind = z.enum(incidentKinds);
 const fields = { occurredAt: z.string().datetime().nullable().optional(), channel: z.string().max(100).nullable().optional(), description: z.string().max(4000).nullable().optional() };
 const incident = z.object({ id: s.id, kind: z.string(), occurredAt: s.date.nullable(), channel: z.string().nullable(), description: z.string().nullable(), createdAt: s.date, updatedAt: s.date, evidenceCount: z.number().int() });
 const evidence = z.object({ id: s.id, incidentId: s.id.nullable(), mime: z.string(), size: z.number().int(), sha256: z.string(), createdAt: s.date });
-const alert = z.object({ id: s.id, createdAt: s.date });
+const alert = z.object({
+  id: s.id, createdAt: s.date,
+  /** ADR 037: where the test notice stands. `none` = recorded before notices existed; `not_configured` = no team contact on this server. */
+  deliveryStatus: z.enum(["pending", "processing", "sent", "failed", "not_configured", "none"]),
+  deliveryChannel: z.enum(["whatsapp", "email"]).nullable(),
+  deliverySentAt: s.date.nullable(),
+});
 const resource = z.object({ id: s.id, title: z.string(), description: z.string(), contact: z.string().nullable(), url: z.string().nullable() });
 const susState = z.object({ score: z.number().nullable(), answeredAt: s.date.nullable() });
 const deleted = z.object({ deleted: z.literal(true) });
@@ -54,7 +60,7 @@ export async function recordRoutes(app: FastifyInstance) {
 
   contract(app, { method: "GET", url: `${base}/alerts`, tag, summary: "The caller's own alert rehearsals", service: read, params: s.orgParams, response: z.array(alert),
     run: ({ user, params }) => records.alerts(user.id, params.organizationId) });
-  contract(app, { method: "POST", url: `${base}/alerts`, tag, status: 201, rateLimit: 20, perSession: true, summary: "Rehearse a discreet alert. SIMULATED: nothing is sent to anyone", service: write, params: s.orgParams, response: alert,
+  contract(app, { method: "POST", url: `${base}/alerts`, tag, status: 201, rateLimit: 20, perSession: true, summary: "Discreet alert (pilot): queues a TEST notice to the team's fixed contact (ADR 037); never to a contact chosen by the person", service: write, params: s.orgParams, response: alert,
     run: ({ user, params }) => records.simulateAlert(user.id, params.organizationId) });
 
   contract(app, { method: "GET", url: `${base}/support`, tag, summary: "The organization's support directory (membership required)", service: read, params: s.orgParams, response: z.array(resource),

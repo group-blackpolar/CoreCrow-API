@@ -2372,8 +2372,18 @@ model SimulatedAlert {
   organizationId String
   userId         String
   createdAt      DateTime @default(now())
+  /// ADR 037: test notice to the team's fixed contact. pending | processing | sent | failed | not_configured | none (before ADR 037).
+  deliveryStatus        String    @default("pending")
+  /// whatsapp | email, once sent.
+  deliveryChannel       String?
+  deliveryAttempts      Int       @default(0)
+  deliveryNextAttemptAt DateTime? @default(now())
+  deliveryClaimedAt     DateTime?
+  deliverySentAt        DateTime?
+  deliveryErrorCode     String?
 
   @@index([organizationId, userId, createdAt])
+  @@index([deliveryStatus, deliveryNextAttemptAt])
 }
 
 model SupportResource {

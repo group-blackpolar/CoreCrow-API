@@ -211,6 +211,17 @@ export async function sendContactNotification(
   });
 }
 
+/** ADR 037: the test notice of a discreet alert, to the team's fixed address. Plain text; the name is the only person data. */
+export async function sendTestAlertMail(to: string, line: string) {
+  if (!transport || !process.env.MAIL_FROM) throw new Error("Email delivery unavailable");
+  await transport.sendMail({
+    from: process.env.MAIL_FROM,
+    to,
+    subject: "Project-1D · aviso de prueba de alerta discreta",
+    text: [line, "", "Es un aviso de PRUEBA del piloto Project-1D para medir tiempos. No es una alerta real y no requiere ninguna acción."].join("\n"),
+  });
+}
+
 /** Plain-text security alert for an organization's administrators. `lines` carry no secrets (no tokens, hashes or passwords). */
 export async function sendSecurityAlertMail(to: string, subject: string, lines: string[]) {
   if (!transport || !process.env.MAIL_FROM) throw new Error("Email delivery unavailable");

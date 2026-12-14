@@ -34,6 +34,8 @@ export async function deliverEmail(input: { to: string; subject: string; message
 export interface WhatsAppProvider {
   /** Uploads the PDF and sends it to an E.164 number; resolves with the provider message id. */
   sendDocument(input: { to: string; message: string; reference: string; pdf: PdfFile }): Promise<string>;
+  /** An approved template with plain text body parameters (business-initiated messages need one). */
+  sendTemplate(input: { to: string; template: string; parameters: string[] }): Promise<string>;
 }
 
 type MetaConfiguration = {
@@ -82,6 +84,18 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
           },
         }
       : { messaging_product: "whatsapp", to: input.to, type: "document", document: { ...document, caption: input.message.slice(0, 1000) } };
+    const sent = await this.call("messages", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return sent.messages?.[0]?.id ?? "";
+  }
+
+  async sendTemplate(input: { to: string; template: string; parameters: string[] }) {
+    const body = {
+      messaging_product: "whatsapp", to: input.to, type: "template",
+      template: {
+        name: input.template, language: { code: this.configuration.templateLanguage },
+        components: [{ type: "body", parameters: input.parameters.map((text) => ({ type: "text", text: text.slice(0, 200) })) }],
+      },
+    };
     const sent = await this.call("messages", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     return sent.messages?.[0]?.id ?? "";
   }
