@@ -110,7 +110,8 @@
     "ServiceOrganizationGrant": "service-auth",
     "ServiceAccessToken": "service-auth",
     "ServiceAssertionJti": "service-auth",
-    "DelegatedSession": "service-auth"
+    "DelegatedSession": "service-auth",
+    "ParticipantProfile": "service-auth"
   },
   "exceptions": [
     "ai:NorthCategory",

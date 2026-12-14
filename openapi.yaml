@@ -7394,8 +7394,169 @@ paths:
                 - email
                 - password
               additionalProperties: false
-      security:
+      security: &a3
         - serviceToken: []
+      responses:
+        "201":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  handle:
+                    type: string
+                  user:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      email:
+                        type: string
+                      name:
+                        type: string
+                        nullable: true
+                    required:
+                      - id
+                      - email
+                      - name
+                    additionalProperties: false
+                  idleExpiresAt:
+                    type: string
+                    format: date-time
+                  absoluteExpiresAt:
+                    type: string
+                    format: date-time
+                required:
+                  - handle
+                  - user
+                  - idleExpiresAt
+                  - absoluteExpiresAt
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/service/organizations/{organizationId}/participants:
+    post:
+      summary: "ADR 036: public sign-up of a passwordless, device-bound pilot
+        participant (scope participants:register); returns a delegated handle"
+      tags:
+        - Service authentication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 60
+                role:
+                  type: string
+                  enum:
+                    - estudiante
+                    - administrativo
+                    - profesor
+                    - otro
+                ageRange:
+                  type: string
+                  enum:
+                    - 18-24
+                    - 25-34
+                    - 35-44
+                    - 45+
+                gender:
+                  type: string
+                  enum:
+                    - mujer
+                    - hombre
+                    - otro
+                    - prefiero-no-decir
+                clientIp:
+                  type: string
+                  maxLength: 45
+              required:
+                - name
+                - role
+              additionalProperties: false
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+          in: path
+          name: organizationId
+          required: true
+      security: *a3
       responses:
         "201":
           description: Default Response
@@ -7510,7 +7671,7 @@ paths:
         service"
       tags:
         - Service authentication
-      security: &a3
+      security: &a4
         - serviceToken: []
           delegatedSession: []
       responses:
@@ -7648,7 +7809,7 @@ paths:
         was not (or no longer) valid
       tags:
         - Service authentication
-      security: *a3
+      security: *a4
       responses:
         "200":
           description: Default Response

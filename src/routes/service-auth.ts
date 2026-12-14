@@ -4,6 +4,7 @@ import { contract } from "../contracts/route.js";
 import { current, login, revoke } from "../modules/service-auth/sessions.js";
 import { issueToken } from "../modules/service-auth/token.js";
 import { serviceAuthEnabled } from "../modules/service-auth/scopes.js";
+import { ageRanges, genders, participantRoles, registerParticipant } from "../modules/service-auth/participants.js";
 import { fail } from "../shared/errors.js";
 
 /**
@@ -33,6 +34,20 @@ export async function serviceAuthRoutes(app: FastifyInstance) {
     body: z.object({ email: z.string().trim().email().max(254), password: z.string().min(1).max(128), clientIp: z.string().max(45).optional(), replaces: z.string().max(64).optional() }).strict(),
     response: z.object({ handle: z.string(), user: person, idleExpiresAt: date, absoluteExpiresAt: date }),
     run: ({ body, request }) => login(request, body),
+  });
+  contract(app, {
+    method: "POST", url: "/service/organizations/:organizationId/participants", tag, public: true, security: serviceSecurity, rateLimit: 120, status: 201,
+    summary: "ADR 036: public sign-up of a passwordless, device-bound pilot participant (scope participants:register); returns a delegated handle",
+    params: z.object({ organizationId: z.string().min(1).max(64) }),
+    body: z.object({
+      name: z.string().trim().min(1).max(60),
+      role: z.enum(participantRoles),
+      ageRange: z.enum(ageRanges).optional(),
+      gender: z.enum(genders).optional(),
+      clientIp: z.string().max(45).optional(),
+    }).strict(),
+    response: z.object({ handle: z.string(), user: person, idleExpiresAt: date, absoluteExpiresAt: date }),
+    run: ({ params, body, request }) => registerParticipant(request, params.organizationId, body),
   });
   contract(app, {
     method: "GET", url: "/service/sessions/current", tag, public: true, security: delegatedSecurity, rateLimit: 600, perSession: true,
