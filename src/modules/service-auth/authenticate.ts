@@ -54,7 +54,7 @@ export async function delegatedUser(request: FastifyRequest, serviceId: string) 
   // Sliding idle window, capped by the absolute limit; written at most once a minute.
   if (now.getTime() - row.lastSeenAt.getTime() > minute) {
     const service = await prisma.serviceIdentity.findUnique({ where: { id: serviceId }, select: { sessionIdleSeconds: true } });
-    const idle = new Date(Math.min(now.getTime() + (service?.sessionIdleSeconds ?? 1800) * 1000, row.absoluteExpiresAt.getTime()));
+    const idle = new Date(Math.min(now.getTime() + (row.idleSeconds ?? service?.sessionIdleSeconds ?? 1800) * 1000, row.absoluteExpiresAt.getTime()));
     await prisma.delegatedSession.updateMany({ where: { id: row.id }, data: { lastSeenAt: now, idleExpiresAt: idle } });
   }
   request.user = { id: user.id, role: user.role, sessionId: row.sessionId };

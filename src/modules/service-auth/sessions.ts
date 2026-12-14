@@ -6,7 +6,7 @@ import { auth } from "../../lib/auth.js";
 import { prisma } from "../../lib/database.js";
 import { DomainError, fail } from "../../shared/errors.js";
 import { withRequestContext, type Network } from "../../shared/request-context.js";
-import { transaction } from "../../shared/transaction.js";
+import { transaction, type Transaction } from "../../shared/transaction.js";
 import { auditRepository } from "../audit/repository.js";
 import { identities } from "../identity/repository.js";
 import { tenantRepository } from "../tenancy/repository.js";
@@ -77,6 +77,21 @@ export async function login(request: FastifyRequest, input: { email: string; pas
     await auditRepository.append(tx, { actorId: user.id, action: "service.session.create", targetType: "service", targetId: service.id, metadata: { serviceId: service.id, serviceSlug: service.slug, replaced: doomed.length, clientIpAsserted: Boolean(input.clientIp) } });
   });
   return { handle, user: { id: user.id, email: user.email, name: user.name }, idleExpiresAt, absoluteExpiresAt };
+}
+
+/**
+ * ADR 036. Opens a delegated session for a person who has no credential (device-bound pilot participant), inside the caller's
+ * transaction. The Better Auth session row exists only so every existing check (FK cascade, revocation, expiry) applies unchanged;
+ * its token never leaves CoreCrow, exactly like a password sign-in through the channel.
+ */
+export async function openDelegatedSession(tx: Transaction, input: { serviceId: string; userId: string; idleSeconds: number; absoluteSeconds: number; clientIp?: string }) {
+  const handle = newHandle();
+  const now = Date.now();
+  const absoluteExpiresAt = new Date(now + input.absoluteSeconds * 1000);
+  const idleExpiresAt = new Date(Math.min(now + input.idleSeconds * 1000, absoluteExpiresAt.getTime()));
+  const session = await tx.session.create({ data: { userId: input.userId, token: randomBytes(32).toString("base64url"), expiresAt: absoluteExpiresAt, ipAddress: input.clientIp ?? null } });
+  await tx.delegatedSession.create({ data: { serviceId: input.serviceId, userId: input.userId, sessionId: session.id, handleHash: sha256(handle), idleExpiresAt, absoluteExpiresAt, idleSeconds: input.idleSeconds, ...(input.clientIp ? { clientIp: input.clientIp } : {}) } });
+  return { handle, idleExpiresAt, absoluteExpiresAt };
 }
 
 /** The person's identity plus, per organization granted to THIS service and where the person is an active member, role and effective permissions. */

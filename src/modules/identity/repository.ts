@@ -56,6 +56,10 @@ export const identities = {
       select: publicUser,
     });
   },
+  /** ADR 036: an organization-created account with NO credential at all; it is reachable only through a delegated service session. */
+  createPasswordless(tx: Transaction, data: { email: string; name: string; createdByOrganizationId: string }) {
+    return tx.user.create({ data: { id: randomUUID(), ...data, role: "USER", emailVerified: true }, select: publicUser });
+  },
   async update(
     tx: Transaction,
     id: string,
