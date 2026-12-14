@@ -126,5 +126,18 @@ test("participants: passwordless device-bound sign-up through the service channe
     assert.ok(!JSON.stringify(metrics.audit).includes("Ana"), "the audit shows codes, not names");
     errorCode(await call("GET", `/v1/organizations/${org}/records/metrics`, auth(fresh.handle)), 403, "SERVICE_NOT_ALLOWED");
     assert.equal(await prisma.auditLog.count({ where: { organizationId: org, action: "record.metrics.view" } }), 1);
+    const exp = (body: Record<string, unknown>) => call("POST", `/v1/organizations/${org}/records/metrics/export`, { ...browser, cookie }, body);
+    const csv = status(await exp({ table: "participants", format: "csv" }), 200);
+    const text = Buffer.from(csv.contentBase64, "base64").toString("utf8");
+    assert.match(text.split("\r\n")[0]!, /^\uFEFFCódigo,Rol,Edad/);
+    assert.ok(!text.includes("Ana Sintética"), "pseudonymous by default");
+    assert.equal(csv.rows, 43);
+    const named = Buffer.from(status(await exp({ table: "participants", format: "csv", names: true }), 200).contentBase64, "base64").toString("utf8");
+    assert.ok(named.includes("Ana Sintética"));
+    const xlsx = status(await exp({ table: "summary", format: "xlsx" }), 200);
+    assert.equal(Buffer.from(xlsx.contentBase64, "base64").subarray(0, 2).toString(), "PK");
+    assert.match(xlsx.filename, /^project-1d-resumen-\d{4}-\d{2}-\d{2}\.xlsx$/);
+    const exports = await prisma.auditLog.findMany({ where: { organizationId: org, action: "record.metrics.export" } });
+    assert.deepEqual(exports.map((e) => (e.metadata as { names: boolean }).names).sort(), [false, false, true]);
   });
 });

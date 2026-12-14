@@ -4,7 +4,7 @@ import { contract } from "../contracts/route.js";
 import * as s from "../contracts/schemas.js";
 import { EVIDENCE_MAX_BYTES } from "../modules/records/evidence-store.js";
 import { incidentKinds, records, timedTasks } from "../modules/records/service.js";
-import { pilotMetrics } from "../modules/records/metrics.js";
+import { exportPilotMetrics, metricsTables, pilotMetrics } from "../modules/records/metrics.js";
 
 /** Records (ADR 035), under /organizations/:organizationId/records. No route takes a user id: the subject is the signed-in person. */
 const tag = "Records";
@@ -101,4 +101,8 @@ export async function recordRoutes(app: FastifyInstance) {
       audit: z.array(z.object({ at: s.date, action: z.string(), actor: z.string().nullable(), staff: z.boolean(), targetType: z.string().nullable() })),
     }),
     run: ({ user, params }) => pilotMetrics(user.id, params.organizationId) });
+  contract(app, { method: "POST", url: `${base}/metrics/export`, tag, rateLimit: 30, summary: "Pilot metrics as CSV or Excel; pseudonymous unless names are asked for (needs research.metrics.read; audited)", params: s.orgParams,
+    body: z.object({ table: z.enum(metricsTables), format: z.enum(["csv", "xlsx"]), names: z.boolean().default(false) }).strict(),
+    response: z.object({ format: z.enum(["csv", "xlsx"]), filename: z.string(), mime: z.string(), rows: n, contentBase64: z.string() }),
+    run: ({ user, params, body }) => exportPilotMetrics(user.id, params.organizationId, body) });
 }

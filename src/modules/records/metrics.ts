@@ -4,6 +4,7 @@ import { groupsRepository } from "../authorization/groups-repository.js";
 import { consents } from "../consents/service.js";
 import { identities } from "../identity/repository.js";
 import { transaction } from "../../shared/transaction.js";
+import { toCsv, toXlsx, type ExportColumn, type ExportValue } from "../north/data/export-format.js";
 import { median } from "./sus.js";
 import { CONSENT_PURPOSE, timedTasks } from "./service.js";
 
@@ -29,7 +30,7 @@ const perUser = (rows: { userId: string }[]) => {
 };
 const seconds = (from: Date, to: Date) => Math.max(0, Math.round((to.getTime() - from.getTime()) / 1000));
 
-export async function pilotMetrics(userId: string, organizationId: string, now = new Date()) {
+export async function pilotMetrics(userId: string, organizationId: string, now = new Date(), trail: { action: string; metadata?: Record<string, string | number | boolean> } = { action: "record.metrics.view" }) {
   const data = await transaction(async (tx) => {
     await authorize(tx, userId, organizationId, "research.metrics.read");
     const group = await groupsRepository.named(tx, organizationId, PARTICIPANT_GROUP);
@@ -46,7 +47,7 @@ export async function pilotMetrics(userId: string, organizationId: string, now =
       tx.susResponse.findMany({ where, select: { userId: true, score: true }, orderBy: { createdAt: "asc" } }),
       tx.taskTiming.findMany({ where, select: { task: true, seconds: true } }),
     ]);
-    await auditRepository.append(tx, { actorId: userId, organizationId, action: "record.metrics.view", targetType: "Organization", targetId: organizationId, metadata: { participants: ids.length } });
+    await auditRepository.append(tx, { actorId: userId, organizationId, action: trail.action, targetType: "Organization", targetId: organizationId, metadata: { participants: ids.length, ...trail.metadata } });
     return { members, people, profiles, consent, incidents, evidence, alerts, sus, timings };
   });
   const { members, consent, incidents, evidence, alerts, sus, timings } = data;
@@ -119,4 +120,45 @@ export async function pilotMetrics(userId: string, organizationId: string, now =
     }),
     audit,
   };
+}
+
+export const metricsTables = ["participants", "summary", "audit"] as const;
+const SHEETS: Record<(typeof metricsTables)[number], string> = { participants: "participantes", summary: "resumen", audit: "auditoria" };
+
+/**
+ * The same figures as a file. Names are left out unless asked for (`names`): the default export is pseudonymous (codes only).
+ * Cells go through the shared export formatter, which neutralises spreadsheet formulas. The export is audited, names flag included.
+ */
+export async function exportPilotMetrics(userId: string, organizationId: string, input: { table: (typeof metricsTables)[number]; format: "csv" | "xlsx"; names: boolean }, now = new Date()) {
+  const m = await pilotMetrics(userId, organizationId, now, { action: "record.metrics.export", metadata: { table: input.table, format: input.format, names: input.names } });
+  let columns: ExportColumn[];
+  let rows: Array<Record<string, ExportValue>>;
+  if (input.table === "participants") {
+    columns = [
+      { key: "code", label: "Código" }, ...(input.names ? [{ key: "name", label: "Nombre" }] : []), { key: "role", label: "Rol" }, { key: "ageRange", label: "Edad" },
+      { key: "gender", label: "Género" }, { key: "registeredAt", label: "Registro (UTC)" }, { key: "consent", label: "Consentimiento" }, { key: "incidents", label: "Registros" },
+      { key: "evidenceFiles", label: "Evidencias" }, { key: "alerts", label: "Alertas" }, { key: "alertsDelivered", label: "Avisos entregados" }, { key: "susScore", label: "SUS" },
+    ];
+    rows = m.participants.map((p) => ({ ...p, registeredAt: p.registeredAt.toISOString() }));
+  } else if (input.table === "audit") {
+    columns = [{ key: "at", label: "Fecha (UTC)" }, { key: "action", label: "Acción" }, { key: "actor", label: "Actor" }, { key: "targetType", label: "Tipo" }];
+    rows = m.audit.map((a) => ({ at: a.at.toISOString(), action: a.action, actor: a.actor ?? (a.staff ? "equipo" : ""), targetType: a.targetType }));
+  } else {
+    columns = [{ key: "metric", label: "Métrica" }, { key: "value", label: "Valor" }];
+    const tally = (prefix: string, values: Record<string, number>) => Object.entries(values).map(([k, v]) => ({ metric: `${prefix}: ${k}`, value: v }));
+    rows = [
+      { metric: "Generado (UTC)", value: m.generatedAt.toISOString() },
+      ...Object.entries(m.totals).map(([k, v]) => ({ metric: k, value: v })),
+      { metric: "SUS promedio", value: m.susAverage },
+      { metric: "Mediana captura (s)", value: m.medianCaptureSeconds },
+      { metric: "Mediana entrega de aviso (s)", value: m.medianAlertDeliverySeconds },
+      ...Object.entries(m.taskMedianSeconds).map(([k, v]) => ({ metric: `Mediana tarea ${k} (s)`, value: v })),
+      ...tally("Rol", m.byRole), ...tally("Edad", m.byAgeRange), ...tally("Género", m.byGender), ...tally("Consentimiento", m.byConsent), ...tally("Canal de aviso", m.alertsByChannel),
+    ];
+  }
+  const stamp = now.toISOString().slice(0, 10);
+  const filename = `project-1d-${SHEETS[input.table]}-${stamp}.${input.format}`;
+  const content = input.format === "csv" ? Buffer.from(toCsv(columns, rows), "utf8") : toXlsx(columns, rows, SHEETS[input.table]);
+  const mime = input.format === "csv" ? "text/csv;charset=utf-8" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  return { format: input.format, filename, mime, rows: rows.length, contentBase64: content.toString("base64") };
 }

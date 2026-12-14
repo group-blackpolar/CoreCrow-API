@@ -18,6 +18,7 @@ Status: proposed (2026-12-14). Builds on ADR 035 (records), 036 (participants) a
 - In the audit, participants appear by code. Staff appear as `staff: true` with no name. Metadata is not returned.
 - Unlike `research.summary.read`, nothing is suppressed below 5 people: this is the team's operational view of its own pilot, not a figure for publication.
 - Each read is audited (`record.metrics.view`, participant count only).
+- `POST …/metrics/export` returns the participants, summary or audit table as CSV or Excel (`{ filename, mime, contentBase64 }`) through the shared export formatter, which neutralises spreadsheet formulas. It is pseudonymous unless `names: true` is sent. Exports are audited (`record.metrics.export` with table, format and names flag).
 - Codes are stable while membership is unchanged. Removing a member renumbers the people after them. That is acceptable for exports taken at a point in time.
 
 ## Consequences

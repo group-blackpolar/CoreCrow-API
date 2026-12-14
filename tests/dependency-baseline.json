@@ -68,6 +68,7 @@
     "modules/records -> modules/consents",
     "modules/records -> modules/documents",
     "modules/records -> modules/identity",
+    "modules/records -> modules/north",
     "modules/records -> modules/security",
     "modules/security -> modules/audit",
     "modules/security -> modules/identity",
