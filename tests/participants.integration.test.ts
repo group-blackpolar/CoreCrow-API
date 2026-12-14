@@ -106,4 +106,25 @@ test("participants: passwordless device-bound sign-up through the service channe
     errorCode(await register({ name: "Bot 41", role: "otro", clientIp: "203.0.113.9" }), 429, "RATE_LIMITED");
     status(await register({ name: "Otra red", role: "profesor", clientIp: "203.0.113.10" }), 201);
   });
+
+  await t.test("ADR 038: the metrics dashboard lists participants by code with counts and attributes, never content; services are refused", async () => {
+    const fresh = status(await register({ name: "Con alerta", role: "administrativo", gender: "mujer", clientIp: "203.0.113.11" }), 201);
+    await prisma.simulatedAlert.create({ data: { organizationId: org, userId: fresh.user.id, deliveryStatus: "sent", deliveryChannel: "email", deliverySentAt: new Date(Date.now() + 4000) } });
+    const metrics = status(await call("GET", `/v1/organizations/${org}/records/metrics`, { ...browser, cookie }), 200);
+    assert.equal(metrics.totals.participants, 43);
+    assert.equal(metrics.totals.registeredPublicly, 43);
+    assert.equal(metrics.participants[0].code, "P-001");
+    assert.equal(metrics.participants[0].name, "Ana Sintética");
+    assert.deepEqual([metrics.participants[0].role, metrics.participants[0].ageRange], ["estudiante", "18-24"]);
+    const row = metrics.participants.find((p: { name: string }) => p.name === "Con alerta");
+    assert.deepEqual([row.alerts, row.alertsDelivered, row.consent], [1, 1, "NONE"]);
+    assert.equal(metrics.byRole.estudiante, 1);
+    assert.equal(metrics.byGender.mujer, 1);
+    assert.equal(metrics.alertsByChannel.email, 1);
+    assert.ok(metrics.medianAlertDeliverySeconds >= 3);
+    assert.ok(metrics.audit.some((a: { action: string; actor: string | null }) => a.action === "records.participant.register" && /^P-\d{3}$/.test(a.actor ?? "")));
+    assert.ok(!JSON.stringify(metrics.audit).includes("Ana"), "the audit shows codes, not names");
+    errorCode(await call("GET", `/v1/organizations/${org}/records/metrics`, auth(fresh.handle)), 403, "SERVICE_NOT_ALLOWED");
+    assert.equal(await prisma.auditLog.count({ where: { organizationId: org, action: "record.metrics.view" } }), 1);
+  });
 });

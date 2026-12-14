@@ -4,6 +4,7 @@ import { contract } from "../contracts/route.js";
 import * as s from "../contracts/schemas.js";
 import { EVIDENCE_MAX_BYTES } from "../modules/records/evidence-store.js";
 import { incidentKinds, records, timedTasks } from "../modules/records/service.js";
+import { pilotMetrics } from "../modules/records/metrics.js";
 
 /** Records (ADR 035), under /organizations/:organizationId/records. No route takes a user id: the subject is the signed-in person. */
 const tag = "Records";
@@ -82,4 +83,22 @@ export async function recordRoutes(app: FastifyInstance) {
   contract(app, { method: "GET", url: `${base}/research`, tag, summary: "Suppressed aggregate for the study: no identifiers, no free text (needs research.summary.read)", service: { scope: "research:summary:read" }, params: s.orgParams,
     response: z.object({ minimumGroupSize: z.number().int(), participants: z.number().int().nullable(), incidents: z.number().int().nullable(), medianCaptureSeconds: z.number().nullable(), susResponses: z.number().int().nullable(), susAverage: z.number().nullable(), taskMedianSeconds: z.object({ alerta: z.number().nullable(), evidencia: z.number().nullable(), apoyo: z.number().nullable() }) }),
     run: ({ user, params }) => records.research(user.id, params.organizationId) });
+  // ADR 038: North dashboard only (browser session); not open to services. Counts and declared attributes, never record content.
+  const tally = z.record(z.string(), z.number().int());
+  const n = z.number().int();
+  contract(app, { method: "GET", url: `${base}/metrics`, tag, summary: "Pilot metrics dashboard: totals, breakdowns, one row per participant with a pseudonymous code, recent audit (needs research.metrics.read)", params: s.orgParams,
+    response: z.object({
+      generatedAt: s.date,
+      totals: z.object({ participants: n, registeredPublicly: n, consentActive: n, consentRevoked: n, incidents: n, evidenceFiles: n, alerts: n, alertsDelivered: n, susResponses: n }),
+      susAverage: z.number().nullable(), medianCaptureSeconds: z.number().nullable(), medianAlertDeliverySeconds: z.number().nullable(),
+      taskMedianSeconds: z.object({ alerta: z.number().nullable(), evidencia: z.number().nullable(), apoyo: z.number().nullable() }),
+      byRole: tally, byAgeRange: tally, byGender: tally, byConsent: tally, alertsByChannel: tally,
+      signupsByDay: z.array(z.object({ date: z.string(), count: n })),
+      participants: z.array(z.object({
+        code: z.string(), name: z.string().nullable(), role: z.string().nullable(), ageRange: z.string().nullable(), gender: z.string().nullable(), registeredAt: s.date,
+        consent: z.enum(["NONE", "ACTIVE", "OUTDATED", "REVOKED"]), incidents: n, evidenceFiles: n, alerts: n, alertsDelivered: n, susScore: z.number().nullable(),
+      })),
+      audit: z.array(z.object({ at: s.date, action: z.string(), actor: z.string().nullable(), staff: z.boolean(), targetType: z.string().nullable() })),
+    }),
+    run: ({ user, params }) => pilotMetrics(user.id, params.organizationId) });
 }

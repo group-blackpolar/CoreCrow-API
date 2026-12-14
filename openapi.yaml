@@ -10058,6 +10058,289 @@ paths:
                 required:
                   - error
                 additionalProperties: false
+  /v1/organizations/{organizationId}/records/metrics:
+    get:
+      summary: "Pilot metrics dashboard: totals, breakdowns, one row per participant
+        with a pseudonymous code, recent audit (needs research.metrics.read)"
+      tags:
+        - Records
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  generatedAt:
+                    type: string
+                    format: date-time
+                  totals:
+                    type: object
+                    properties:
+                      participants:
+                        type: integer
+                      registeredPublicly:
+                        type: integer
+                      consentActive:
+                        type: integer
+                      consentRevoked:
+                        type: integer
+                      incidents:
+                        type: integer
+                      evidenceFiles:
+                        type: integer
+                      alerts:
+                        type: integer
+                      alertsDelivered:
+                        type: integer
+                      susResponses:
+                        type: integer
+                    required:
+                      - participants
+                      - registeredPublicly
+                      - consentActive
+                      - consentRevoked
+                      - incidents
+                      - evidenceFiles
+                      - alerts
+                      - alertsDelivered
+                      - susResponses
+                    additionalProperties: false
+                  susAverage:
+                    type: number
+                    nullable: true
+                  medianCaptureSeconds:
+                    type: number
+                    nullable: true
+                  medianAlertDeliverySeconds:
+                    type: number
+                    nullable: true
+                  taskMedianSeconds:
+                    type: object
+                    properties:
+                      alerta:
+                        type: number
+                        nullable: true
+                      evidencia:
+                        type: number
+                        nullable: true
+                      apoyo:
+                        type: number
+                        nullable: true
+                    required:
+                      - alerta
+                      - evidencia
+                      - apoyo
+                    additionalProperties: false
+                  byRole:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  byAgeRange:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  byGender:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  byConsent:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  alertsByChannel:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  signupsByDay:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        date:
+                          type: string
+                        count:
+                          type: integer
+                      required:
+                        - date
+                        - count
+                      additionalProperties: false
+                  participants:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code:
+                          type: string
+                        name:
+                          type: string
+                          nullable: true
+                        role:
+                          type: string
+                          nullable: true
+                        ageRange:
+                          type: string
+                          nullable: true
+                        gender:
+                          type: string
+                          nullable: true
+                        registeredAt:
+                          type: string
+                          format: date-time
+                        consent:
+                          type: string
+                          enum:
+                            - NONE
+                            - ACTIVE
+                            - OUTDATED
+                            - REVOKED
+                        incidents:
+                          type: integer
+                        evidenceFiles:
+                          type: integer
+                        alerts:
+                          type: integer
+                        alertsDelivered:
+                          type: integer
+                        susScore:
+                          type: number
+                          nullable: true
+                      required:
+                        - code
+                        - name
+                        - role
+                        - ageRange
+                        - gender
+                        - registeredAt
+                        - consent
+                        - incidents
+                        - evidenceFiles
+                        - alerts
+                        - alertsDelivered
+                        - susScore
+                      additionalProperties: false
+                  audit:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        at:
+                          type: string
+                          format: date-time
+                        action:
+                          type: string
+                        actor:
+                          type: string
+                          nullable: true
+                        staff:
+                          type: boolean
+                        targetType:
+                          type: string
+                          nullable: true
+                      required:
+                        - at
+                        - action
+                        - actor
+                        - staff
+                        - targetType
+                      additionalProperties: false
+                required:
+                  - generatedAt
+                  - totals
+                  - susAverage
+                  - medianCaptureSeconds
+                  - medianAlertDeliverySeconds
+                  - taskMedianSeconds
+                  - byRole
+                  - byAgeRange
+                  - byGender
+                  - byConsent
+                  - alertsByChannel
+                  - signupsByDay
+                  - participants
+                  - audit
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
   /v1/organizations/{organizationId}/evaluations/available:
     get:
       summary: Evaluations assigned to the caller (needs evaluations.take)
@@ -48863,6 +49146,7 @@ paths:
                         - consents.summary.read
                         - support.manage
                         - research.summary.read
+                        - research.metrics.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -49042,6 +49326,7 @@ paths:
                           - consents.summary.read
                           - support.manage
                           - research.summary.read
+                          - research.metrics.read
                           - security.overview.view
                           - security.devices.view
                           - security.devices.revoke
@@ -49404,6 +49689,7 @@ paths:
                           - consents.summary.read
                           - support.manage
                           - research.summary.read
+                          - research.metrics.read
                           - security.overview.view
                           - security.devices.view
                           - security.devices.revoke
@@ -49601,6 +49887,7 @@ paths:
                       - consents.summary.read
                       - support.manage
                       - research.summary.read
+                      - research.metrics.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -49731,6 +50018,7 @@ paths:
                         - consents.summary.read
                         - support.manage
                         - research.summary.read
+                        - research.metrics.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -50691,6 +50979,7 @@ paths:
                     - consents.summary.read
                     - support.manage
                     - research.summary.read
+                    - research.metrics.read
                     - security.overview.view
                     - security.devices.view
                     - security.devices.revoke
@@ -50770,6 +51059,7 @@ paths:
                       - consents.summary.read
                       - support.manage
                       - research.summary.read
+                      - research.metrics.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -50914,6 +51204,7 @@ paths:
               - consents.summary.read
               - support.manage
               - research.summary.read
+              - research.metrics.read
               - security.overview.view
               - security.devices.view
               - security.devices.revoke
@@ -51100,6 +51391,7 @@ paths:
                       - consents.summary.read
                       - support.manage
                       - research.summary.read
+                      - research.metrics.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -51330,6 +51622,7 @@ paths:
                         - consents.summary.read
                         - support.manage
                         - research.summary.read
+                        - research.metrics.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -51672,6 +51965,7 @@ paths:
                       - consents.summary.read
                       - support.manage
                       - research.summary.read
+                      - research.metrics.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -51887,6 +52181,7 @@ paths:
                         - consents.summary.read
                         - support.manage
                         - research.summary.read
+                        - research.metrics.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -52066,6 +52361,7 @@ paths:
                           - consents.summary.read
                           - support.manage
                           - research.summary.read
+                          - research.metrics.read
                           - security.overview.view
                           - security.devices.view
                           - security.devices.revoke
@@ -52241,6 +52537,7 @@ paths:
                       - consents.summary.read
                       - support.manage
                       - research.summary.read
+                      - research.metrics.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -52350,6 +52647,7 @@ paths:
                         - consents.summary.read
                         - support.manage
                         - research.summary.read
+                        - research.metrics.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -52525,6 +52823,7 @@ paths:
                       - consents.summary.read
                       - support.manage
                       - research.summary.read
+                      - research.metrics.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -52641,6 +52940,7 @@ paths:
                         - consents.summary.read
                         - support.manage
                         - research.summary.read
+                        - research.metrics.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke
@@ -53106,6 +53406,7 @@ paths:
                             - consents.summary.read
                             - support.manage
                             - research.summary.read
+                            - research.metrics.read
                             - security.overview.view
                             - security.devices.view
                             - security.devices.revoke
@@ -53388,6 +53689,7 @@ paths:
                     - consents.summary.read
                     - support.manage
                     - research.summary.read
+                    - research.metrics.read
                     - security.overview.view
                     - security.devices.view
                     - security.devices.revoke
@@ -53521,6 +53823,7 @@ paths:
                     - consents.summary.read
                     - support.manage
                     - research.summary.read
+                    - research.metrics.read
                     - security.overview.view
                     - security.devices.view
                     - security.devices.revoke
@@ -53604,6 +53907,7 @@ paths:
                       - consents.summary.read
                       - support.manage
                       - research.summary.read
+                      - research.metrics.read
                       - security.overview.view
                       - security.devices.view
                       - security.devices.revoke
@@ -53748,6 +54052,7 @@ paths:
               - consents.summary.read
               - support.manage
               - research.summary.read
+              - research.metrics.read
               - security.overview.view
               - security.devices.view
               - security.devices.revoke
@@ -54685,6 +54990,7 @@ paths:
                         - consents.summary.read
                         - support.manage
                         - research.summary.read
+                        - research.metrics.read
                         - security.overview.view
                         - security.devices.view
                         - security.devices.revoke

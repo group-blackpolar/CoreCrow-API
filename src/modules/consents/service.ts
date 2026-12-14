@@ -172,6 +172,15 @@ export const consents = {
     if (status !== "ACTIVE") deny(status);
   },
 
+  /** For other modules that already authorized the caller: each person's state for the published document of a purpose. */
+  async statusesFor(tx: Transaction, organizationId: string, purpose: string, userIds: string[]): Promise<Map<string, ConsentStatus>> {
+    const document = await repo.documentByPurpose(tx, organizationId, purpose);
+    if (!document?.currentVersionId || !userIds.length) return new Map(userIds.map((id) => [id, "NONE" as const]));
+    const latest = new Map((await repo.latestGrants(tx, organizationId, { documentId: document.id, userIds })).map((row) => [row.userId, row]));
+    const threshold = (await repo.lastMaterial(tx, [document.id])).get(document.id) ?? 0;
+    return new Map(userIds.map((id) => [id, effectiveStatus(latest.get(id), threshold)]));
+  },
+
   // ---- document management -----------------------------------------------------------------------------------------------------
   documents(userId: string, organizationId: string) {
     return transaction(async (tx) => {
