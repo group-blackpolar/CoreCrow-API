@@ -4,6 +4,7 @@ import { contract } from "../contracts/route.js";
 import * as s from "../contracts/schemas.js";
 import { EVIDENCE_MAX_BYTES } from "../modules/records/evidence-store.js";
 import { incidentKinds, records, timedTasks } from "../modules/records/service.js";
+import { exportPilotMetrics, metricsTables, pilotMetrics } from "../modules/records/metrics.js";
 
 /** Records (ADR 035), under /organizations/:organizationId/records. No route takes a user id: the subject is the signed-in person. */
 const tag = "Records";
@@ -16,7 +17,13 @@ const kind = z.enum(incidentKinds);
 const fields = { occurredAt: z.string().datetime().nullable().optional(), channel: z.string().max(100).nullable().optional(), description: z.string().max(4000).nullable().optional() };
 const incident = z.object({ id: s.id, kind: z.string(), occurredAt: s.date.nullable(), channel: z.string().nullable(), description: z.string().nullable(), createdAt: s.date, updatedAt: s.date, evidenceCount: z.number().int() });
 const evidence = z.object({ id: s.id, incidentId: s.id.nullable(), mime: z.string(), size: z.number().int(), sha256: z.string(), createdAt: s.date });
-const alert = z.object({ id: s.id, createdAt: s.date });
+const alert = z.object({
+  id: s.id, createdAt: s.date,
+  /** ADR 037: where the test notice stands. `none` = recorded before notices existed; `not_configured` = no team contact on this server. */
+  deliveryStatus: z.enum(["pending", "processing", "sent", "failed", "not_configured", "none"]),
+  deliveryChannel: z.enum(["whatsapp", "email"]).nullable(),
+  deliverySentAt: s.date.nullable(),
+});
 const resource = z.object({ id: s.id, title: z.string(), description: z.string(), contact: z.string().nullable(), url: z.string().nullable() });
 const susState = z.object({ score: z.number().nullable(), answeredAt: s.date.nullable() });
 const deleted = z.object({ deleted: z.literal(true) });
@@ -54,7 +61,7 @@ export async function recordRoutes(app: FastifyInstance) {
 
   contract(app, { method: "GET", url: `${base}/alerts`, tag, summary: "The caller's own alert rehearsals", service: read, params: s.orgParams, response: z.array(alert),
     run: ({ user, params }) => records.alerts(user.id, params.organizationId) });
-  contract(app, { method: "POST", url: `${base}/alerts`, tag, status: 201, rateLimit: 20, perSession: true, summary: "Rehearse a discreet alert. SIMULATED: nothing is sent to anyone", service: write, params: s.orgParams, response: alert,
+  contract(app, { method: "POST", url: `${base}/alerts`, tag, status: 201, rateLimit: 20, perSession: true, summary: "Discreet alert (pilot): queues a TEST notice to the team's fixed contact (ADR 037); never to a contact chosen by the person", service: write, params: s.orgParams, response: alert,
     run: ({ user, params }) => records.simulateAlert(user.id, params.organizationId) });
 
   contract(app, { method: "GET", url: `${base}/support`, tag, summary: "The organization's support directory (membership required)", service: read, params: s.orgParams, response: z.array(resource),
@@ -76,4 +83,26 @@ export async function recordRoutes(app: FastifyInstance) {
   contract(app, { method: "GET", url: `${base}/research`, tag, summary: "Suppressed aggregate for the study: no identifiers, no free text (needs research.summary.read)", service: { scope: "research:summary:read" }, params: s.orgParams,
     response: z.object({ minimumGroupSize: z.number().int(), participants: z.number().int().nullable(), incidents: z.number().int().nullable(), medianCaptureSeconds: z.number().nullable(), susResponses: z.number().int().nullable(), susAverage: z.number().nullable(), taskMedianSeconds: z.object({ alerta: z.number().nullable(), evidencia: z.number().nullable(), apoyo: z.number().nullable() }) }),
     run: ({ user, params }) => records.research(user.id, params.organizationId) });
+  // ADR 038: North dashboard only (browser session); not open to services. Counts and declared attributes, never record content.
+  const tally = z.record(z.string(), z.number().int());
+  const n = z.number().int();
+  contract(app, { method: "GET", url: `${base}/metrics`, tag, summary: "Pilot metrics dashboard: totals, breakdowns, one row per participant with a pseudonymous code, recent audit (needs research.metrics.read)", params: s.orgParams,
+    response: z.object({
+      generatedAt: s.date,
+      totals: z.object({ participants: n, registeredPublicly: n, consentActive: n, consentRevoked: n, incidents: n, evidenceFiles: n, alerts: n, alertsDelivered: n, susResponses: n }),
+      susAverage: z.number().nullable(), medianCaptureSeconds: z.number().nullable(), medianAlertDeliverySeconds: z.number().nullable(),
+      taskMedianSeconds: z.object({ alerta: z.number().nullable(), evidencia: z.number().nullable(), apoyo: z.number().nullable() }),
+      byRole: tally, byAgeRange: tally, byGender: tally, byConsent: tally, alertsByChannel: tally,
+      signupsByDay: z.array(z.object({ date: z.string(), count: n })),
+      participants: z.array(z.object({
+        code: z.string(), name: z.string().nullable(), role: z.string().nullable(), ageRange: z.string().nullable(), gender: z.string().nullable(), registeredAt: s.date,
+        consent: z.enum(["NONE", "ACTIVE", "OUTDATED", "REVOKED"]), incidents: n, evidenceFiles: n, alerts: n, alertsDelivered: n, susScore: z.number().nullable(),
+      })),
+      audit: z.array(z.object({ at: s.date, action: z.string(), actor: z.string().nullable(), staff: z.boolean(), targetType: z.string().nullable() })),
+    }),
+    run: ({ user, params }) => pilotMetrics(user.id, params.organizationId) });
+  contract(app, { method: "POST", url: `${base}/metrics/export`, tag, rateLimit: 30, summary: "Pilot metrics as CSV or Excel; pseudonymous unless names are asked for (needs research.metrics.read; audited)", params: s.orgParams,
+    body: z.object({ table: z.enum(metricsTables), format: z.enum(["csv", "xlsx"]), names: z.boolean().default(false) }).strict(),
+    response: z.object({ format: z.enum(["csv", "xlsx"]), filename: z.string(), mime: z.string(), rows: n, contentBase64: z.string() }),
+    run: ({ user, params, body }) => exportPilotMetrics(user.id, params.organizationId, body) });
 }

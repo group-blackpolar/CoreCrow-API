@@ -15,6 +15,8 @@ export const serviceScopes = [
   /** ADR 035: the only two management capabilities a service may carry. The person's own permission is still required. */
   "support:manage",
   "research:summary:read",
+  /** ADR 036: create a passwordless, device-bound pilot participant in a granted organization (public sign-up through the service). */
+  "participants:register",
   /** Lets the service state the person's network address (rate limits and organization network rules). Audited. */
   "client-ip:assert",
 ] as const;

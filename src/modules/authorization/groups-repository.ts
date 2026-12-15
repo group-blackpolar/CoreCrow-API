@@ -9,6 +9,12 @@ export const groupsRepository = {
   groupIdsOf(tx: Transaction, organizationId: string, membershipId: string) {
     return tx.organizationGroupMember.findMany({ where: { organizationId, membershipId }, select: { groupId: true } }).then((rows) => rows.map((row) => row.groupId));
   },
+  /** People in one group, oldest membership first (stable order for pseudonymous codes). */
+  membersOf(tx: Transaction, organizationId: string, groupId: string) {
+    return tx.organizationGroupMember
+      .findMany({ where: { organizationId, groupId }, select: { membership: { select: { userId: true, createdAt: true } } } })
+      .then((rows) => rows.map((row) => row.membership).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.userId.localeCompare(b.userId)));
+  },
   list(tx: Transaction, organizationId: string) {
     return tx.organizationGroup.findMany({
       where: { organizationId },

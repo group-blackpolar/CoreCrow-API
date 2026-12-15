@@ -6,6 +6,7 @@ import { startSecurityRetention } from "./modules/security-access/retention.js";
 import { startImportRetention } from "./modules/north/data/retention.js";
 import { startViewWarmup } from "./modules/north/data/view-warmup.js";
 import { startServiceAuthRetention } from "./modules/service-auth/retention.js";
+import { startTestAlertWorker } from "./modules/records/alert-delivery.js";
 if (process.env.NODE_ENV === "production") {
   if (
     !process.env.BETTER_AUTH_SECRET ||
@@ -28,6 +29,7 @@ let stopRetention: (() => void) | undefined;
 let stopSecurityRetention: (() => void) | undefined;
 let stopViewWarmup: (() => void) | undefined;
 let stopServiceAuthRetention: (() => void) | undefined;
+let stopTestAlerts: (() => void) | undefined;
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.once(signal, async () => {
     stopContactNotifications?.();
@@ -35,6 +37,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     stopSecurityRetention?.();
     stopViewWarmup?.();
     stopServiceAuthRetention?.();
+    stopTestAlerts?.();
     await app.close();
     await prisma.$disconnect();
   });
@@ -44,6 +47,7 @@ try {
   stopRetention = startImportRetention((error) => app.log.error({ error }, "Import retention sweep failed"));
   stopSecurityRetention = startSecurityRetention((error) => app.log.error({ error }, "Security retention sweep failed"));
   stopServiceAuthRetention = startServiceAuthRetention((error) => app.log.error({ error }, "Service auth retention sweep failed"));
+  stopTestAlerts = startTestAlertWorker((error) => app.log.error({ error }, "Test alert delivery failed"));
   stopViewWarmup = startViewWarmup(
     (error) => app.log.error({ error }, "View warm-up failed"),
     (summary) => app.log.error(summary, "View warm-up could not prepare some queries"),

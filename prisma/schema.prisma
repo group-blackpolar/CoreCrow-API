@@ -2327,6 +2327,8 @@ model DelegatedSession {
   idleExpiresAt     DateTime
   absoluteExpiresAt DateTime
   clientIp          String?
+  /// ADR 036: idle window of THIS session when it differs from the service default (device-bound pilot participants).
+  idleSeconds       Int?
 
   @@index([serviceId, userId, createdAt])
   @@index([idleExpiresAt])
@@ -2372,8 +2374,18 @@ model SimulatedAlert {
   organizationId String
   userId         String
   createdAt      DateTime @default(now())
+  /// ADR 037: test notice to the team's fixed contact. pending | processing | sent | failed | not_configured | none (before ADR 037).
+  deliveryStatus        String    @default("pending")
+  /// whatsapp | email, once sent.
+  deliveryChannel       String?
+  deliveryAttempts      Int       @default(0)
+  deliveryNextAttemptAt DateTime? @default(now())
+  deliveryClaimedAt     DateTime?
+  deliverySentAt        DateTime?
+  deliveryErrorCode     String?
 
   @@index([organizationId, userId, createdAt])
+  @@index([deliveryStatus, deliveryNextAttemptAt])
 }
 
 model SupportResource {
@@ -2391,6 +2403,20 @@ model SupportResource {
 
 /// One System Usability Scale questionnaire (10 answers, 1-5) and its 0-100 score.
 /// Seconds a person took for one task of the usability protocol (ADR 035). Only medians leave the server.
+/// ADR 036. A public pilot participant (Project-1D): a passwordless account bound to one device, created through the service channel.
+/// The name lives on the user; this row holds only the self-declared, optional research attributes.
+model ParticipantProfile {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String   @unique
+  role           String
+  ageRange       String?
+  gender         String?
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+}
+
 model TaskTiming {
   id             String   @id @default(cuid())
   organizationId String

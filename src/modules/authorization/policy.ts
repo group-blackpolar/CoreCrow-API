@@ -39,6 +39,8 @@ export const permissions = [
   // Records (ADR 035). A person's own records need no permission (identity); these cover the support directory and the aggregate.
   "support.manage",
   "research.summary.read",
+  /** ADR 038: the pilot metrics dashboard. Unlike the aggregate it lists participants (name, declared attributes, counts); never content. */
+  "research.metrics.read",
   // Security & access. Never part of a role's default set (see `grants`): OWNER holds them, everyone else needs an explicit grant.
   "security.overview.view",
   "security.devices.view",
@@ -119,6 +121,7 @@ const adminExcludedConsents = new Set<string>([
   "consents.summary.read",
   "support.manage",
   "research.summary.read",
+  "research.metrics.read",
 ]);
 const grants: Record<string, readonly Permission[]> = {
   OWNER: permissions,

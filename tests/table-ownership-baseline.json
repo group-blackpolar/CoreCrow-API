@@ -110,7 +110,8 @@
     "ServiceOrganizationGrant": "service-auth",
     "ServiceAccessToken": "service-auth",
     "ServiceAssertionJti": "service-auth",
-    "DelegatedSession": "service-auth"
+    "DelegatedSession": "service-auth",
+    "ParticipantProfile": "service-auth"
   },
   "exceptions": [
     "ai:NorthCategory",
@@ -134,7 +135,6 @@
     "health:Session",
     "health:User",
     "identity:Session",
-    "service-auth:Session",
     "middlewares:AuditLog",
     "north:AuditLog",
     "north:GroupPermissionGrant",
@@ -158,10 +158,12 @@
     "provision-documents:NorthSubcategory",
     "provision-documents:Organization",
     "provision-documents:User",
+    "records:ParticipantProfile",
     "security-access:AuditLog",
     "security-access:Membership",
     "security-access:Organization",
     "security-access:User",
+    "service-auth:Session",
     "tenancy:EmailVerificationChallenge",
     "tenancy:MembershipPermissionGrant",
     "tenancy:NorthAsset",

@@ -10832,6 +10832,239 @@
         }
       }
     },
+    "/v1/service/organizations/{organizationId}/participants": {
+      "post": {
+        "summary": "ADR 036: public sign-up of a passwordless, device-bound pilot participant (scope participants:register); returns a delegated handle",
+        "tags": [
+          "Service authentication"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "estudiante",
+                      "administrativo",
+                      "profesor",
+                      "otro"
+                    ]
+                  },
+                  "ageRange": {
+                    "type": "string",
+                    "enum": [
+                      "18-24",
+                      "25-34",
+                      "35-44",
+                      "45+"
+                    ]
+                  },
+                  "gender": {
+                    "type": "string",
+                    "enum": [
+                      "mujer",
+                      "hombre",
+                      "otro",
+                      "prefiero-no-decir"
+                    ]
+                  },
+                  "clientIp": {
+                    "type": "string",
+                    "maxLength": 45
+                  }
+                },
+                "required": [
+                  "name",
+                  "role"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "in": "path",
+            "name": "organizationId",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "handle": {
+                      "type": "string"
+                    },
+                    "user": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string",
+                          "nullable": true
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "email",
+                        "name"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "idleExpiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "absoluteExpiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  },
+                  "required": [
+                    "handle",
+                    "user",
+                    "idleExpiresAt",
+                    "absoluteExpiresAt"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "currentRevision": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "currentETag": {
+                          "type": "string"
+                        },
+                        "bindings": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "panels": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "currentRevision": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "currentETag": {
+                          "type": "string"
+                        },
+                        "bindings": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "panels": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/service/sessions/current": {
       "get": {
         "summary": "Validate a delegated session (scope session:validate): the person plus role and effective permissions in each organization granted to this service",
@@ -12743,11 +12976,38 @@
                       "createdAt": {
                         "type": "string",
                         "format": "date-time"
+                      },
+                      "deliveryStatus": {
+                        "type": "string",
+                        "enum": [
+                          "pending",
+                          "processing",
+                          "sent",
+                          "failed",
+                          "not_configured",
+                          "none"
+                        ]
+                      },
+                      "deliveryChannel": {
+                        "type": "string",
+                        "enum": [
+                          "whatsapp",
+                          "email"
+                        ],
+                        "nullable": true
+                      },
+                      "deliverySentAt": {
+                        "type": "string",
+                        "format": "date-time",
+                        "nullable": true
                       }
                     },
                     "required": [
                       "id",
-                      "createdAt"
+                      "createdAt",
+                      "deliveryStatus",
+                      "deliveryChannel",
+                      "deliverySentAt"
                     ],
                     "additionalProperties": false
                   }
@@ -12860,7 +13120,7 @@
         }
       },
       "post": {
-        "summary": "Rehearse a discreet alert. SIMULATED: nothing is sent to anyone",
+        "summary": "Discreet alert (pilot): queues a TEST notice to the team's fixed contact (ADR 037); never to a contact chosen by the person",
         "tags": [
           "Records"
         ],
@@ -12901,11 +13161,38 @@
                     "createdAt": {
                       "type": "string",
                       "format": "date-time"
+                    },
+                    "deliveryStatus": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "processing",
+                        "sent",
+                        "failed",
+                        "not_configured",
+                        "none"
+                      ]
+                    },
+                    "deliveryChannel": {
+                      "type": "string",
+                      "enum": [
+                        "whatsapp",
+                        "email"
+                      ],
+                      "nullable": true
+                    },
+                    "deliverySentAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
                     }
                   },
                   "required": [
                     "id",
-                    "createdAt"
+                    "createdAt",
+                    "deliveryStatus",
+                    "deliveryChannel",
+                    "deliverySentAt"
                   ],
                   "additionalProperties": false
                 }
@@ -14185,6 +14472,605 @@
                     "susResponses",
                     "susAverage",
                     "taskMedianSeconds"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "currentRevision": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "currentETag": {
+                          "type": "string"
+                        },
+                        "bindings": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "panels": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "currentRevision": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "currentETag": {
+                          "type": "string"
+                        },
+                        "bindings": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "panels": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/organizations/{organizationId}/records/metrics": {
+      "get": {
+        "summary": "Pilot metrics dashboard: totals, breakdowns, one row per participant with a pseudonymous code, recent audit (needs research.metrics.read)",
+        "tags": [
+          "Records"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "in": "path",
+            "name": "organizationId",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "generatedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "totals": {
+                      "type": "object",
+                      "properties": {
+                        "participants": {
+                          "type": "integer"
+                        },
+                        "registeredPublicly": {
+                          "type": "integer"
+                        },
+                        "consentActive": {
+                          "type": "integer"
+                        },
+                        "consentRevoked": {
+                          "type": "integer"
+                        },
+                        "incidents": {
+                          "type": "integer"
+                        },
+                        "evidenceFiles": {
+                          "type": "integer"
+                        },
+                        "alerts": {
+                          "type": "integer"
+                        },
+                        "alertsDelivered": {
+                          "type": "integer"
+                        },
+                        "susResponses": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "participants",
+                        "registeredPublicly",
+                        "consentActive",
+                        "consentRevoked",
+                        "incidents",
+                        "evidenceFiles",
+                        "alerts",
+                        "alertsDelivered",
+                        "susResponses"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "susAverage": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "medianCaptureSeconds": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "medianAlertDeliverySeconds": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "taskMedianSeconds": {
+                      "type": "object",
+                      "properties": {
+                        "alerta": {
+                          "type": "number",
+                          "nullable": true
+                        },
+                        "evidencia": {
+                          "type": "number",
+                          "nullable": true
+                        },
+                        "apoyo": {
+                          "type": "number",
+                          "nullable": true
+                        }
+                      },
+                      "required": [
+                        "alerta",
+                        "evidencia",
+                        "apoyo"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "byRole": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    },
+                    "byAgeRange": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    },
+                    "byGender": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    },
+                    "byConsent": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    },
+                    "alertsByChannel": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    },
+                    "signupsByDay": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "date": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "date",
+                          "count"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "participants": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "role": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "ageRange": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "gender": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "registeredAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "consent": {
+                            "type": "string",
+                            "enum": [
+                              "NONE",
+                              "ACTIVE",
+                              "OUTDATED",
+                              "REVOKED"
+                            ]
+                          },
+                          "incidents": {
+                            "type": "integer"
+                          },
+                          "evidenceFiles": {
+                            "type": "integer"
+                          },
+                          "alerts": {
+                            "type": "integer"
+                          },
+                          "alertsDelivered": {
+                            "type": "integer"
+                          },
+                          "susScore": {
+                            "type": "number",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "code",
+                          "name",
+                          "role",
+                          "ageRange",
+                          "gender",
+                          "registeredAt",
+                          "consent",
+                          "incidents",
+                          "evidenceFiles",
+                          "alerts",
+                          "alertsDelivered",
+                          "susScore"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "audit": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "action": {
+                            "type": "string"
+                          },
+                          "actor": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "staff": {
+                            "type": "boolean"
+                          },
+                          "targetType": {
+                            "type": "string",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "at",
+                          "action",
+                          "actor",
+                          "staff",
+                          "targetType"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "generatedAt",
+                    "totals",
+                    "susAverage",
+                    "medianCaptureSeconds",
+                    "medianAlertDeliverySeconds",
+                    "taskMedianSeconds",
+                    "byRole",
+                    "byAgeRange",
+                    "byGender",
+                    "byConsent",
+                    "alertsByChannel",
+                    "signupsByDay",
+                    "participants",
+                    "audit"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "currentRevision": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "currentETag": {
+                          "type": "string"
+                        },
+                        "bindings": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "panels": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "currentRevision": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "currentETag": {
+                          "type": "string"
+                        },
+                        "bindings": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "panels": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/organizations/{organizationId}/records/metrics/export": {
+      "post": {
+        "summary": "Pilot metrics as CSV or Excel; pseudonymous unless names are asked for (needs research.metrics.read; audited)",
+        "tags": [
+          "Records"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "table": {
+                    "type": "string",
+                    "enum": [
+                      "participants",
+                      "summary",
+                      "audit"
+                    ]
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "csv",
+                      "xlsx"
+                    ]
+                  },
+                  "names": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "required": [
+                  "table",
+                  "format"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "in": "path",
+            "name": "organizationId",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "format": {
+                      "type": "string",
+                      "enum": [
+                        "csv",
+                        "xlsx"
+                      ]
+                    },
+                    "filename": {
+                      "type": "string"
+                    },
+                    "mime": {
+                      "type": "string"
+                    },
+                    "rows": {
+                      "type": "integer"
+                    },
+                    "contentBase64": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "format",
+                    "filename",
+                    "mime",
+                    "rows",
+                    "contentBase64"
                   ],
                   "additionalProperties": false
                 }
@@ -69005,6 +69891,7 @@
                           "consents.summary.read",
                           "support.manage",
                           "research.summary.read",
+                          "research.metrics.read",
                           "security.overview.view",
                           "security.devices.view",
                           "security.devices.revoke",
@@ -69244,6 +70131,7 @@
                             "consents.summary.read",
                             "support.manage",
                             "research.summary.read",
+                            "research.metrics.read",
                             "security.overview.view",
                             "security.devices.view",
                             "security.devices.revoke",
@@ -69741,6 +70629,7 @@
                             "consents.summary.read",
                             "support.manage",
                             "research.summary.read",
+                            "research.metrics.read",
                             "security.overview.view",
                             "security.devices.view",
                             "security.devices.revoke",
@@ -69996,6 +70885,7 @@
                         "consents.summary.read",
                         "support.manage",
                         "research.summary.read",
+                        "research.metrics.read",
                         "security.overview.view",
                         "security.devices.view",
                         "security.devices.revoke",
@@ -70157,6 +71047,7 @@
                           "consents.summary.read",
                           "support.manage",
                           "research.summary.read",
+                          "research.metrics.read",
                           "security.overview.view",
                           "security.devices.view",
                           "security.devices.revoke",
@@ -71552,6 +72443,7 @@
                       "consents.summary.read",
                       "support.manage",
                       "research.summary.read",
+                      "research.metrics.read",
                       "security.overview.view",
                       "security.devices.view",
                       "security.devices.revoke",
@@ -71649,6 +72541,7 @@
                         "consents.summary.read",
                         "support.manage",
                         "research.summary.read",
+                        "research.metrics.read",
                         "security.overview.view",
                         "security.devices.view",
                         "security.devices.revoke",
@@ -71844,6 +72737,7 @@
                 "consents.summary.read",
                 "support.manage",
                 "research.summary.read",
+                "research.metrics.read",
                 "security.overview.view",
                 "security.devices.view",
                 "security.devices.revoke",
@@ -72094,6 +72988,7 @@
                         "consents.summary.read",
                         "support.manage",
                         "research.summary.read",
+                        "research.metrics.read",
                         "security.overview.view",
                         "security.devices.view",
                         "security.devices.revoke",
@@ -72398,6 +73293,7 @@
                           "consents.summary.read",
                           "support.manage",
                           "research.summary.read",
+                          "research.metrics.read",
                           "security.overview.view",
                           "security.devices.view",
                           "security.devices.revoke",
@@ -72871,6 +73767,7 @@
                         "consents.summary.read",
                         "support.manage",
                         "research.summary.read",
+                        "research.metrics.read",
                         "security.overview.view",
                         "security.devices.view",
                         "security.devices.revoke",
@@ -73155,6 +74052,7 @@
                           "consents.summary.read",
                           "support.manage",
                           "research.summary.read",
+                          "research.metrics.read",
                           "security.overview.view",
                           "security.devices.view",
                           "security.devices.revoke",
@@ -73392,6 +74290,7 @@
                             "consents.summary.read",
                             "support.manage",
                             "research.summary.read",
+                            "research.metrics.read",
                             "security.overview.view",
                             "security.devices.view",
                             "security.devices.revoke",
@@ -73620,6 +74519,7 @@
                         "consents.summary.read",
                         "support.manage",
                         "research.summary.read",
+                        "research.metrics.read",
                         "security.overview.view",
                         "security.devices.view",
                         "security.devices.revoke",
@@ -73754,6 +74654,7 @@
                           "consents.summary.read",
                           "support.manage",
                           "research.summary.read",
+                          "research.metrics.read",
                           "security.overview.view",
                           "security.devices.view",
                           "security.devices.revoke",
@@ -73983,6 +74884,7 @@
                         "consents.summary.read",
                         "support.manage",
                         "research.summary.read",
+                        "research.metrics.read",
                         "security.overview.view",
                         "security.devices.view",
                         "security.devices.revoke",
@@ -74127,6 +75029,7 @@
                           "consents.summary.read",
                           "support.manage",
                           "research.summary.read",
+                          "research.metrics.read",
                           "security.overview.view",
                           "security.devices.view",
                           "security.devices.revoke",
@@ -74779,6 +75682,7 @@
                               "consents.summary.read",
                               "support.manage",
                               "research.summary.read",
+                              "research.metrics.read",
                               "security.overview.view",
                               "security.devices.view",
                               "security.devices.revoke",
@@ -75164,6 +76068,7 @@
                       "consents.summary.read",
                       "support.manage",
                       "research.summary.read",
+                      "research.metrics.read",
                       "security.overview.view",
                       "security.devices.view",
                       "security.devices.revoke",
@@ -75337,6 +76242,7 @@
                       "consents.summary.read",
                       "support.manage",
                       "research.summary.read",
+                      "research.metrics.read",
                       "security.overview.view",
                       "security.devices.view",
                       "security.devices.revoke",
@@ -75439,6 +76345,7 @@
                         "consents.summary.read",
                         "support.manage",
                         "research.summary.read",
+                        "research.metrics.read",
                         "security.overview.view",
                         "security.devices.view",
                         "security.devices.revoke",
@@ -75634,6 +76541,7 @@
                 "consents.summary.read",
                 "support.manage",
                 "research.summary.read",
+                "research.metrics.read",
                 "security.overview.view",
                 "security.devices.view",
                 "security.devices.revoke",
@@ -76958,6 +77866,7 @@
                           "consents.summary.read",
                           "support.manage",
                           "research.summary.read",
+                          "research.metrics.read",
                           "security.overview.view",
                           "security.devices.view",
                           "security.devices.revoke",

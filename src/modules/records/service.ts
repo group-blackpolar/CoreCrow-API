@@ -8,6 +8,7 @@ import { MINIMUM_GROUP_SIZE } from "../consents/state.js";
 import { consents } from "../consents/service.js";
 import { EVIDENCE_MAX_BYTES, EVIDENCE_MAX_FILES, evidenceStore, sniffMime } from "./evidence-store.js";
 import { median, susScore } from "./sus.js";
+import { alertDeliveryConfigured, deliverTestAlerts } from "./alert-delivery.js";
 
 /**
  * ADR 035. A person's records are authorized by identity, never by a permission or a user id in the request: nobody (not even an
@@ -148,14 +149,18 @@ export const records = {
       return tx.simulatedAlert.findMany({ where: own(userId, organizationId), orderBy: { createdAt: "desc" }, take: 10 });
     });
   },
-  /** A rehearsal only: nothing is sent to anyone, and there is deliberately no recipient anywhere in this module. */
-  simulateAlert(userId: string, organizationId: string) {
-    return transaction(async (tx) => {
+  /** ADR 037: records the alert and queues a TEST notice to the team's fixed contact (never one chosen by the person). The
+   * request never waits for the provider: delivery runs in the worker, kicked right after commit. */
+  async simulateAlert(userId: string, organizationId: string) {
+    const queued = alertDeliveryConfigured();
+    const row = await transaction(async (tx) => {
       await writable(tx, userId, organizationId);
-      const row = await tx.simulatedAlert.create({ data: own(userId, organizationId) });
-      await audit(tx, userId, organizationId, "record.alert.simulate", "SimulatedAlert", row.id);
-      return row;
+      const created = await tx.simulatedAlert.create({ data: { ...own(userId, organizationId), deliveryStatus: queued ? "pending" : "not_configured", ...(queued ? {} : { deliveryNextAttemptAt: null }) } });
+      await audit(tx, userId, organizationId, "record.alert.simulate", "SimulatedAlert", created.id);
+      return created;
     });
+    if (queued) void deliverTestAlerts();
+    return row;
   },
 
   support(userId: string, organizationId: string) {
