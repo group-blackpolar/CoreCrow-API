@@ -126,6 +126,12 @@ test("participants: passwordless device-bound sign-up through the service channe
     assert.ok(!JSON.stringify(metrics.audit).includes("Ana"), "the audit shows codes, not names");
     errorCode(await call("GET", `/v1/organizations/${org}/records/metrics`, auth(fresh.handle)), 403, "SERVICE_NOT_ALLOWED");
     assert.equal(await prisma.auditLog.count({ where: { organizationId: org, action: "record.metrics.view" } }), 1);
+    // The alert inbox: who sent each alert and when, newest first; audited; not open to services.
+    const inbox = status(await call("GET", `/v1/organizations/${org}/records/alerts/inbox`, { ...browser, cookie }), 200);
+    assert.deepEqual([inbox[0].name, inbox[0].role, inbox[0].deliveryChannel], ["Con alerta", "administrativo", "email"]);
+    assert.match(inbox[0].code, /^P-\d{3}$/);
+    errorCode(await call("GET", `/v1/organizations/${org}/records/alerts/inbox`, auth(fresh.handle)), 403, "SERVICE_NOT_ALLOWED");
+    assert.equal(await prisma.auditLog.count({ where: { organizationId: org, action: "record.alerts.inbox.view" } }), 1);
     const exp = (body: Record<string, unknown>) => call("POST", `/v1/organizations/${org}/records/metrics/export`, { ...browser, cookie }, body);
     const csv = status(await exp({ table: "participants", format: "csv" }), 200);
     const text = Buffer.from(csv.contentBase64, "base64").toString("utf8");

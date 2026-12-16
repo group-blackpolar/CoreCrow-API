@@ -21,3 +21,9 @@ The public pilot measures how long an alert takes to reach someone. The research
 - The participant's name or nickname goes to Meta and to the SMTP provider. The consent text must say so.
 - `deliverySentAt - createdAt` measures alert latency for the research export (plan phase A3).
 - The worker is per process, like the rest of the service channel. A second API instance needs the claim to stay atomic, which it already is.
+
+## Amendment (2026-12-16): North alert inbox
+
+- Without a WhatsApp or email contact, an alert is delivered at once to the North alert inbox: `deliveryStatus = sent`, `deliveryChannel = north`. `not_configured` is no longer written.
+- `GET /organizations/:id/records/alerts/inbox` lists every test alert with the sender's name, code and role, newest first. It needs `research.metrics.read`, is audited (`record.alerts.inbox.view`) and is closed to services.
+- External channels stay optional: when configured, the worker still sends the notice, and the alert also shows in the inbox.

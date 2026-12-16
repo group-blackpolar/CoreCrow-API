@@ -4,7 +4,7 @@ import { contract } from "../contracts/route.js";
 import * as s from "../contracts/schemas.js";
 import { EVIDENCE_MAX_BYTES } from "../modules/records/evidence-store.js";
 import { incidentKinds, records, timedTasks } from "../modules/records/service.js";
-import { exportPilotMetrics, metricsTables, pilotMetrics } from "../modules/records/metrics.js";
+import { alertInbox, exportPilotMetrics, metricsTables, pilotMetrics } from "../modules/records/metrics.js";
 
 /** Records (ADR 035), under /organizations/:organizationId/records. No route takes a user id: the subject is the signed-in person. */
 const tag = "Records";
@@ -19,9 +19,9 @@ const incident = z.object({ id: s.id, kind: z.string(), occurredAt: s.date.nulla
 const evidence = z.object({ id: s.id, incidentId: s.id.nullable(), mime: z.string(), size: z.number().int(), sha256: z.string(), createdAt: s.date });
 const alert = z.object({
   id: s.id, createdAt: s.date,
-  /** ADR 037: where the test notice stands. `none` = recorded before notices existed; `not_configured` = no team contact on this server. */
+  /** ADR 037: where the test notice stands. `none` = recorded before notices existed; `not_configured` = no team contact (before the North inbox); `north` channel = delivered to the North alert inbox. */
   deliveryStatus: z.enum(["pending", "processing", "sent", "failed", "not_configured", "none"]),
-  deliveryChannel: z.enum(["whatsapp", "email"]).nullable(),
+  deliveryChannel: z.enum(["whatsapp", "email", "north"]).nullable(),
   deliverySentAt: s.date.nullable(),
 });
 const resource = z.object({ id: s.id, title: z.string(), description: z.string(), contact: z.string().nullable(), url: z.string().nullable() });
@@ -101,6 +101,9 @@ export async function recordRoutes(app: FastifyInstance) {
       audit: z.array(z.object({ at: s.date, action: z.string(), actor: z.string().nullable(), staff: z.boolean(), targetType: z.string().nullable() })),
     }),
     run: ({ user, params }) => pilotMetrics(user.id, params.organizationId) });
+  contract(app, { method: "GET", url: `${base}/alerts/inbox`, tag, summary: "Alert inbox (North): every test alert with the sender's name, code and role, newest first (needs research.metrics.read; audited)", params: s.orgParams,
+    response: z.array(z.object({ id: s.id, at: s.date, name: z.string().nullable(), code: z.string().nullable(), role: z.string().nullable(), deliveryStatus: z.string(), deliveryChannel: z.string().nullable() })),
+    run: ({ user, params }) => alertInbox(user.id, params.organizationId) });
   contract(app, { method: "POST", url: `${base}/metrics/export`, tag, rateLimit: 30, summary: "Pilot metrics as CSV or Excel; pseudonymous unless names are asked for (needs research.metrics.read; audited)", params: s.orgParams,
     body: z.object({ table: z.enum(metricsTables), format: z.enum(["csv", "xlsx"]), names: z.boolean().default(false) }).strict(),
     response: z.object({ format: z.enum(["csv", "xlsx"]), filename: z.string(), mime: z.string(), rows: n, contentBase64: z.string() }),

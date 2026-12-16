@@ -155,7 +155,8 @@ export const records = {
     const queued = alertDeliveryConfigured();
     const row = await transaction(async (tx) => {
       await writable(tx, userId, organizationId);
-      const created = await tx.simulatedAlert.create({ data: { ...own(userId, organizationId), deliveryStatus: queued ? "pending" : "not_configured", ...(queued ? {} : { deliveryNextAttemptAt: null }) } });
+      // Without a WhatsApp or email contact the notice lands in the North alert inbox, which is immediate.
+      const created = await tx.simulatedAlert.create({ data: { ...own(userId, organizationId), ...(queued ? { deliveryStatus: "pending" } : { deliveryStatus: "sent", deliveryChannel: "north", deliverySentAt: new Date(), deliveryNextAttemptAt: null }) } });
       await audit(tx, userId, organizationId, "record.alert.simulate", "SimulatedAlert", created.id);
       return created;
     });
