@@ -133,9 +133,10 @@ test("records: own-only access, consent gate, evidence lifecycle, support permis
   await t.test("ADR 037: an alert queues a test notice to the team's fixed contact; WhatsApp first, email as fallback, retried", async () => {
     const { processOneTestAlert, deliverTestAlerts } = await import("../src/modules/records/alert-delivery.js");
     const pending = () => prisma.simulatedAlert.findMany({ where: { deliveryStatus: { in: ["pending", "failed"] } } });
-    // Nothing configured: the alert is recorded, marked not_configured, and nothing is queued.
+    // Nothing configured: the notice lands in the North inbox at once, and nothing is queued.
     const quiet = status(await call("POST", `${base}/alerts`, ana.cookie), 201);
-    assert.equal(quiet.deliveryStatus, "not_configured");
+    assert.deepEqual([quiet.deliveryStatus, quiet.deliveryChannel], ["sent", "north"]);
+    assert.ok(quiet.deliverySentAt);
     for (const row of await pending()) await prisma.simulatedAlert.update({ where: { id: row.id }, data: { deliveryStatus: "none" } }); // earlier subtests
 
     process.env.ALERT_TEST_EMAIL_TO = "equipo@blackpolar.test";

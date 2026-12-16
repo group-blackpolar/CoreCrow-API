@@ -162,3 +162,31 @@ export async function exportPilotMetrics(userId: string, organizationId: string,
   const mime = input.format === "csv" ? "text/csv;charset=utf-8" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   return { format: input.format, filename, mime, rows: rows.length, contentBase64: content.toString("base64") };
 }
+
+const INBOX_ROWS = 200;
+/**
+ * The alert inbox (North): every test alert of the pilot with who sent it (name, code, role) and when, newest first. The North
+ * panel is where alerts arrive when no WhatsApp or email contact is configured (ADR 037). Same permission as the dashboard;
+ * every read is audited, because it shows names.
+ */
+export async function alertInbox(userId: string, organizationId: string) {
+  return transaction(async (tx) => {
+    await authorize(tx, userId, organizationId, "research.metrics.read");
+    const group = await groupsRepository.named(tx, organizationId, PARTICIPANT_GROUP);
+    const members = group ? await groupsRepository.membersOf(tx, organizationId, group.id) : [];
+    const code = new Map(members.map((m, i) => [m.userId, `P-${String(i + 1).padStart(3, "0")}`]));
+    const alerts = await tx.simulatedAlert.findMany({ where: { organizationId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: INBOX_ROWS });
+    const ids = [...new Set(alerts.map((a) => a.userId))];
+    const [people, profiles] = await Promise.all([
+      identities.summaries(tx, ids),
+      tx.participantProfile.findMany({ where: { organizationId, userId: { in: ids } }, select: { userId: true, role: true } }),
+    ]);
+    const names = new Map(people.map((p) => [p.id, p.name]));
+    const roles = new Map(profiles.map((p) => [p.userId, p.role]));
+    await auditRepository.append(tx, { actorId: userId, organizationId, action: "record.alerts.inbox.view", targetType: "Organization", targetId: organizationId, metadata: { alerts: alerts.length } });
+    return alerts.map((a) => ({
+      id: a.id, at: a.createdAt, name: names.get(a.userId) ?? null, code: code.get(a.userId) ?? null, role: roles.get(a.userId) ?? null,
+      deliveryStatus: a.deliveryStatus, deliveryChannel: a.deliveryChannel,
+    }));
+  });
+}
