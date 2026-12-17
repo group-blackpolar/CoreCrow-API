@@ -71,7 +71,7 @@ export async function warmPublishedViews(signal?: AbortSignal) {
   for (const job of jobs) {
     if (signal?.aborted) break;
     try {
-      await gated(() => transaction((tx) => executeDatasetQuery(tx, job.organizationId, job.datasetId, job.query), readTransaction), { ...(signal ? { signal } : {}) });
+      await gated(() => transaction((tx) => executeDatasetQuery(tx, job.organizationId, job.datasetId, job.query), readTransaction), { ...(signal ? { signal } : {}), label: "warmup" });
     } catch { failed += 1; }
   }
   return { queries: jobs.length, failed };

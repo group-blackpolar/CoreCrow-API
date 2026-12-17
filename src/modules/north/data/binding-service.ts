@@ -197,7 +197,7 @@ export const northAnalyticsBindings = {
         return { fieldId: field.id, key: field.key, displayName: field.displayName, type: field.canonicalType, operators: policy.operators };
       });
       return { bindingId, filterDefinitions, ...result, ...(comparison ? { comparison } : {}) };
-    }, readTransaction), { signal });
+    }, readTransaction), { signal, label: "binding_results" });
   },
   /**
    * Export the rows of ONE published binding for the caller's current selection: same authorization, allowlisted filters and sort
@@ -228,7 +228,7 @@ export const northAnalyticsBindings = {
         const exported = rows.slice(0, count);
         const data = input.format === "csv" ? Buffer.from(toCsv(columns, exported), "utf8") : toXlsx(columns, exported, binding.name);
         return { binding, total, rows: exported.length, data };
-      }, readTransaction));
+      }, readTransaction), { label: "binding_export" });
       await transaction((tx) => audit.append(tx, { actorId: userId, organizationId, action: "ANALYTICS_BINDING_EXPORTED", targetType: "NorthAnalyticsBinding", targetId: bindingId, metadata: { panelId, datasetId: out.binding.datasetId, format: input.format, rows: out.rows, total: out.total, filters: input.filters.length, searched: Boolean(input.search) } }));
       const stamp = new Date().toISOString().slice(0, 10);
       const name = out.binding.name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "export";
@@ -281,6 +281,6 @@ export const northAnalyticsBindings = {
       const values = result.rows.map((row) => ({ value: (row[input.fieldId] ?? null) as string | number | boolean | null, count: Number(row.count) }));
       const total = result.totalRows ?? values.length;
       return { bindingId, fieldId: input.fieldId, values, truncated: (input.offset ?? 0) + values.length < total, total, executedAt: result.executedAt };
-    }, readTransaction), { signal });
+    }, readTransaction), { signal, label: "binding_facets" });
   },
 };
