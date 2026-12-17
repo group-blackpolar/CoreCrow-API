@@ -1,4 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ObjectStorage } from "../../../infrastructure/object-storage.js";
 import type { NorthDatasetImportScanStatus } from "../../../lib/database.js";
 import { DomainError } from "../../../shared/errors.js";
@@ -8,6 +12,7 @@ import { validateUploadedDatasetImport } from "./import-policy.js";
 import { northDatasetImportWorkerRepository as repo } from "./import-worker-repository.js";
 import type { DatasetImportMalwareScanner } from "./import-malware-scanner.js";
 import type { DatasetImportArchiveValidator } from "./import-archive-validator.js";
+import { openVerifiedCopy } from "./import-verified-copy.js";
 
 type ClaimedJob = NonNullable<Awaited<ReturnType<typeof repo.find>>> & { claimToken: string; claimedBy: string };
 type AuditAppender = typeof auditRepository.append;
@@ -138,7 +143,12 @@ export class NorthDatasetImportWorker {
     }
   }
 
-  private async verifyPrivateObject(job: ClaimedJob, signal: AbortSignal) {
+  /**
+   * The only read from object storage in the security stage (T-008): the pinned version is streamed once into a private
+   * file (0700 directory, 0600 file) while its size, SHA-256 and magic bytes are computed. Later checks read that copy
+   * through openVerifiedCopy, which proves it still holds the verified bytes.
+   */
+  private async verifyPrivateObject(job: ClaimedJob, signal: AbortSignal, path: string) {
     const versionId = this.immutableVersionId(job);
     const metadata = await this.dependencies.storage.inspect(job.storageKey, versionId);
     if (metadata.versionId !== versionId)
@@ -148,6 +158,9 @@ export class NorthDatasetImportWorker {
         "Dataset import storage did not return the pinned object version",
       );
     const stream = await this.dependencies.storage.openPrivateRead(job.storageKey, versionId);
+    const copy = createWriteStream(path, { mode: 0o600, flags: "wx" });
+    const copyFailed = new Promise<never>((_, reject) => copy.once("error", reject));
+    copyFailed.catch(() => undefined);
     const digest = createHash("sha256");
     const prefix: number[] = [];
     let size = 0;
@@ -160,16 +173,21 @@ export class NorthDatasetImportWorker {
           throw new DomainError(422, "IMPORT_SIZE_MISMATCH", "Uploaded import size does not match its declaration");
         digest.update(chunk);
         for (let index = 0; index < chunk.length && prefix.length < 64; index++) prefix.push(chunk[index]!);
+        if (!copy.write(chunk)) await Promise.race([new Promise<void>((resolve) => copy.once("drain", () => resolve())), copyFailed]);
       }
+      await Promise.race([new Promise<void>((resolve) => copy.end(() => resolve())), copyFailed]);
     } finally {
       stream.destroy();
+      copy.destroy();
     }
+    const checksum = digest.digest("hex");
     validateUploadedDatasetImport(job, {
       size,
       mime: metadata.mime,
-      checksum: digest.digest("hex"),
+      checksum,
       prefix: Uint8Array.from(prefix),
     });
+    return { size, sha256: checksum };
   }
 
   private immutableVersionId(job: ClaimedJob) {
@@ -291,15 +309,20 @@ export class NorthDatasetImportWorker {
     const job = await this.claim();
     if (!job) return "IDLE" as const;
     if (job === "EXHAUSTED") return "FAILED" as const;
+    let directory: string | undefined;
     try {
-      await this.withHeartbeat(job, (signal) => this.verifyPrivateObject(job, signal));
+      directory = await mkdtemp(join(tmpdir(), "corecrow-import-security-"));
+      await chmod(directory, 0o700);
+      const path = join(directory, "verified.bin");
+      const verified = await this.withHeartbeat(job, (signal) => this.verifyPrivateObject(job, signal, path));
+      const openPrivateRead = async () => openVerifiedCopy(path, verified);
       await this.progress(job, 20, "SCANNING");
       const verdict = await this.withHeartbeat(job, (signal) => this.dependencies.scanner.scan({
         filename: job.filename,
         mime: job.declaredMime,
         size: Number(job.declaredSize),
         checksum: job.declaredChecksum,
-        openPrivateRead: () => this.dependencies.storage.openPrivateRead(job.storageKey, this.immutableVersionId(job)),
+        openPrivateRead,
         signal,
       }));
       if (verdict !== "APPROVED") {
@@ -313,7 +336,7 @@ export class NorthDatasetImportWorker {
         filename: job.filename,
         size: Number(job.declaredSize),
         checksum: job.declaredChecksum,
-        openPrivateRead: () => this.dependencies.storage.openPrivateRead(job.storageKey, this.immutableVersionId(job)),
+        openPrivateRead,
         signal,
       }));
       if (!(await this.approve(job))) throw new LeaseLostError();
@@ -334,6 +357,8 @@ export class NorthDatasetImportWorker {
         return "LEASE_LOST" as const;
       }
       return job.attempts >= job.maxAttempts ? "FAILED" as const : "BLOCKED" as const;
+    } finally {
+      if (directory) await rm(directory, { recursive: true, force: true });
     }
   }
 }
