@@ -3,10 +3,12 @@ import { Prisma } from "../../../lib/database.js";
 import { DomainError } from "../../../shared/errors.js";
 import { transaction } from "../../../shared/transaction.js";
 import { auditRepository } from "../../audit/repository.js";
+import { preferIdleOrganizations } from "./import-claim-fairness.js";
 import type { DatasetImportMappingColumn } from "./import-analysis-types.js";
 import type { DatasetImportMaterializer, MaterializationColumn } from "./import-materialization-parser.js";
 import { datasetImportLimits } from "./import-limits.js";
 import { assertAppendAllowed } from "./import-append-policy.js";
+import { ImportStageClock, measurePrismaWait, recordImportStage } from "./import-metrics.js";
 
 type Claimed = {
   id: string; organizationId: string; datasetId: string; storageKey: string; storageVersionId: string;
@@ -36,7 +38,7 @@ export class NorthDatasetImportMaterializationWorker {
         where: { status: { in: ["READY_TO_ACTIVATE", "ACTIVATING"] }, cancellationRequestedAt: null, activationMappingId: { not: null }, activationRequestedBy: { not: null }, storageVersionId: { not: null }, availableAt: { lte: now }, OR: [{ claimToken: null }, { claimExpiresAt: { lte: now } }] },
         orderBy: [{ availableAt: "asc" }, { createdAt: "asc" }, { id: "asc" }], take: 20,
       });
-      for (const candidate of candidates) {
+      for (const candidate of await preferIdleOrganizations(tx, "ACTIVATING", now, candidates)) {
         if (!candidate.storageVersionId || !candidate.activationMappingId || !candidate.activationRequestedBy) continue;
         if (candidate.materializationAttempts >= (this.configuration.maxAttempts ?? 3)) {
           const exhausted = await tx.northDatasetImportJob.updateMany({ where: { id: candidate.id, status: candidate.status, claimToken: candidate.claimToken, claimExpiresAt: candidate.claimExpiresAt }, data: { status: "FAILED", progress: 100, completedAt: now, lastErrorCode: "IMPORT_MATERIALIZATION_RETRY_EXHAUSTED", claimedAt: null, claimExpiresAt: null, claimedBy: null, claimToken: null } });
@@ -105,8 +107,12 @@ export class NorthDatasetImportMaterializationWorker {
    * T-007: the workbook is parsed once. The row→batch foreign key is deferred to commit inside this transaction, so the
    * immutable batch is written after the rows with the exact row count and parser version of that single pass.
    */
-  private async activate(job: Claimed, plan: Awaited<ReturnType<NorthDatasetImportMaterializationWorker["plan"]>>, signal: AbortSignal) {
-    return transaction(async (tx) => {
+  private async activate(job: Claimed, plan: Awaited<ReturnType<NorthDatasetImportMaterializationWorker["plan"]>>, signal: AbortSignal, clock: ImportStageClock) {
+    const writes = { prismaWaitMs: 0, prismaWaitCpuMs: 0 };
+    let bodyEnded = 0;
+    const transactionStarted = performance.now();
+    const activated = await transaction(async (tx) => {
+      const prepareStarted = performance.now();
       const current = await tx.northDatasetImportJob.findFirst({ where: this.where(job) });
       if (!current || current.cancellationRequestedAt) return false;
       const append = current.activationMode === "APPEND";
@@ -121,10 +127,12 @@ export class NorthDatasetImportMaterializationWorker {
       const nextSchema = (await tx.northDatasetSchemaVersion.aggregate({ where: { organizationId: job.organizationId, datasetId: job.datasetId }, _max: { version: true } }))._max.version ?? 0;
       const schema = await tx.northDatasetSchemaVersion.create({ data: { organizationId: job.organizationId, datasetId: job.datasetId, version: nextSchema + 1, createdBy: job.activationRequestedBy } });
       await tx.northDatasetSchemaVersionField.createMany({ data: activeFields.map((field, ordinal) => ({ organizationId: job.organizationId, datasetId: job.datasetId, schemaVersionId: schema.id, datasetFieldId: field.id, canonicalType: field.canonicalType, semanticType: field.semanticType ?? null, nullable: field.nullable, status: field.status ?? "ACTIVE", ordinal })) });
+      clock.add("prepare", performance.now() - prepareStarted);
       const batchId = randomUUID();
       let ordinal = 0;
       let announced: number | undefined;
       await tx.$executeRaw`SET CONSTRAINTS "NorthDatasetRow_batch_fkey" DEFERRED`;
+      const materializeStarted = performance.now();
       const parsed = await this.materializer.materialize(
         { storageKey: job.storageKey, storageVersionId: job.storageVersionId, sheetOrdinal: plan.mapping.sheetOrdinal, headerRow: plan.mapping.headerRow, columns: plan.columns, duplicates: plan.duplicates, signal },
         {
@@ -132,12 +140,22 @@ export class NorthDatasetImportMaterializationWorker {
           async begin(summary) { announced = summary.rowCount; },
           async rows(batch) {
             const start = ordinal;
-            await tx.northDatasetRow.createMany({ data: batch.map((values, index) => ({ id: randomUUID(), organizationId: job.organizationId, datasetId: job.datasetId, batchId, ordinal: start + index, values: values as Prisma.InputJsonValue })) });
+            await measurePrismaWait(writes, () => tx.northDatasetRow.createMany({ data: batch.map((values, index) => ({ id: randomUUID(), organizationId: job.organizationId, datasetId: job.datasetId, batchId, ordinal: start + index, values: values as Prisma.InputJsonValue })) }));
             ordinal += batch.length;
           },
         },
       );
+      clock.add("materialize", performance.now() - materializeStarted);
+      if (parsed.stats) {
+        clock.add("sandboxDownload", parsed.stats.downloadMs);
+        if (parsed.stats.countMs) clock.add("countPass", parsed.stats.countMs);
+        clock.add("streamPass", parsed.stats.streamMs);
+        clock.add("decodeChildOutput", parsed.stats.decodeMs);
+        clock.set({ childCpuMs: (parsed.stats.countChildCpuMs ?? 0) + (parsed.stats.streamChildCpuMs ?? 0), childMaxRssKiB: parsed.stats.childMaxRssKiB });
+      }
+      clock.set({ rows: ordinal });
       if (parsed.rowCount !== ordinal || (announced !== undefined && announced !== ordinal)) throw new DomainError(503, "IMPORT_MATERIALIZER_UNAVAILABLE", "Workbook materializer is unavailable");
+      const publishStarted = performance.now();
       const skippedDuplicates = parsed.skippedDuplicates ?? 0;
       await tx.northDatasetImportBatch.create({ data: { id: batchId, organizationId: job.organizationId, datasetId: job.datasetId, importId: job.id, schemaVersionId: schema.id, mappingVersionId: plan.mapping.id, sheetOrdinal: plan.mapping.sheetOrdinal, rowCount: ordinal, parserVersion: parsed.parserVersion } });
       const nextRevision = (await tx.northDatasetRevision.aggregate({ where: { organizationId: job.organizationId, datasetId: job.datasetId }, _max: { version: true } }))._max.version ?? 0;
@@ -154,8 +172,16 @@ export class NorthDatasetImportMaterializationWorker {
       const completed = await tx.northDatasetImportJob.updateMany({ where: this.where(job, completedAt), data: { status: "SUCCEEDED", progress: 100, completedAt, claimedAt: null, claimExpiresAt: null, claimedBy: null, claimToken: null } });
       if (completed.count !== 1) throw new LeaseLostError();
       await auditRepository.append(tx, { actorId: job.activationRequestedBy, organizationId: job.organizationId, action: "NORTH_DATASET_REVISION_ACTIVATED", targetType: "NorthDatasetRevision", targetId: revisionId, metadata: { datasetId: job.datasetId, importId: job.id, batchId, mode: append ? "APPEND" : "REPLACE_DATASET", rowCount: ordinal, duplicates: plan.duplicates, skippedDuplicates } });
+      clock.add("publish", performance.now() - publishStarted);
+      bodyEnded = performance.now();
       return true;
     }, { retries: 0, isolationLevel: "ReadCommitted", timeoutMilliseconds: this.configuration.transactionTimeoutMilliseconds ?? datasetImportLimits().materializationTimeoutMilliseconds + 120_000 });
+    if (bodyEnded) clock.add("commit", performance.now() - bodyEnded);
+    clock.add("transaction", performance.now() - transactionStarted);
+    // insertWait runs inside streamPass (the child keeps parsing while the parent waits), which runs inside materialize,
+    // which runs inside transaction: these are nested intervals, not a sum.
+    clock.set({ prismaWaitMs: writes.prismaWaitMs, prismaWaitCpuMs: writes.prismaWaitCpuMs, concurrentParts: ["transaction", "materialize", "sandboxDownload", "countPass", "streamPass", "decodeChildOutput"] });
+    return activated;
   }
 
   private async finish(job: Claimed, retryable: boolean, code: string) {
@@ -200,9 +226,16 @@ export class NorthDatasetImportMaterializationWorker {
     const job = await this.claim();
     if (!job) return "IDLE" as const;
     if (job === "EXHAUSTED") return "FAILED" as const;
+    const clock = new ImportStageClock("MATERIALIZATION", this.workerId, job.materializationAttempts);
+    const outcome = await this.materializeClaimed(job, clock);
+    await recordImportStage(job, clock.finish(outcome));
+    return outcome;
+  }
+
+  private async materializeClaimed(job: Claimed, clock: ImportStageClock) {
     try {
-      const plan = await this.plan(job);
-      const activated = await this.withHeartbeat(job, (signal) => this.activate(job, plan, signal));
+      const plan = await clock.part("plan", () => this.plan(job));
+      const activated = await this.withHeartbeat(job, (signal) => this.activate(job, plan, signal, clock));
       return activated ? "SUCCEEDED" as const : await this.finalizeCancellation(job) ? "CANCELLED" as const : "LEASE_LOST" as const;
     } catch (error) {
       if (error instanceof LeaseLostError || (error instanceof Error && error.name === "AbortError")) return await this.finalizeCancellation(job) ? "CANCELLED" as const : "LEASE_LOST" as const;

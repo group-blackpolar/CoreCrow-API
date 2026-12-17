@@ -1,0 +1,106 @@
+# Data Engine V2 · D-A3 · isolated STAGING on the production VPS (prepared, not started; starting it needs an explicit order).
+# Everything here is separate from production: its own Compose project, network, volumes, database, buckets, credentials,
+# loopback ports and container names. It has no route to corecrow-api_default. Limits are set so production always wins:
+# hard CPU/memory caps, low CPU shares and low block-IO weight. See deploy/staging/README.md.
+name: corecrow-staging
+
+x-hardening: &hardening
+  restart: "no"
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: 20m, max-file: "2" } }
+
+services:
+  db:
+    <<: *hardening
+    image: postgres:16-alpine
+    container_name: corecrow-staging-db
+    environment:
+      POSTGRES_USER: ${STAGING_DB_USER:?}
+      POSTGRES_PASSWORD: ${STAGING_DB_PASSWORD:?}
+      POSTGRES_DB: corecrow_staging
+    # Same settings as production where the cap allows it (production: shared_buffers 6GB, work_mem 4MB, max_wal_size 1GB,
+    # wal_compression off, pg_stat_statements). shared_buffers is smaller because the whole container is capped at 6 GiB.
+    command: >
+      postgres -c shared_buffers=2GB -c effective_cache_size=4GB -c work_mem=4MB -c maintenance_work_mem=256MB
+      -c max_wal_size=1GB -c wal_compression=off -c synchronous_commit=on -c track_io_timing=on
+      -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=top -c log_min_duration_statement=2000
+    volumes: ["${STAGING_DATA_DIR:?}/postgres:/var/lib/postgresql/data"]
+    networks: [staging]
+    ports: ["127.0.0.1:55432:5432"]
+    shm_size: 1g
+    cpus: 2
+    mem_limit: 6g
+    cpu_shares: 256
+    blkio_config: { weight: 100 }
+    pids_limit: 256
+
+  minio:
+    <<: *hardening
+    image: ${MINIO_IMAGE:?Use the same reviewed digest as production}
+    container_name: corecrow-staging-minio
+    command: server /data --address :9000
+    environment:
+      MINIO_ROOT_USER: ${STAGING_MINIO_ROOT_USER:?}
+      MINIO_ROOT_PASSWORD: ${STAGING_MINIO_ROOT_PASSWORD:?}
+    volumes: ["${STAGING_DATA_DIR:?}/minio:/data"]
+    networks: [staging]
+    ports: ["127.0.0.1:59000:9000"]
+    cpus: 1
+    mem_limit: 1g
+    cpu_shares: 256
+    blkio_config: { weight: 100 }
+    pids_limit: 256
+
+  clamav:
+    <<: *hardening
+    image: ${CLAMAV_IMAGE:?Use the same reviewed digest as production}
+    container_name: corecrow-staging-clamav
+    environment:
+      CLAMD_CONF_StreamMaxLength: 256M
+      CLAMD_CONF_MaxFileSize: 1100M
+      CLAMD_CONF_MaxScanSize: 3000M
+      CLAMD_CONF_MaxScanTime: "600000"
+      CLAMD_CONF_AlertExceedsMax: "yes"
+    volumes: ["${STAGING_DATA_DIR:?}/clamav:/var/lib/clamav"]
+    networks: [staging]
+    # Production caps ClamAV at 4 CPU / 4 GiB; staging gets less, so scan times here are an upper bound.
+    cpus: 2
+    mem_limit: 3g
+    cpu_shares: 256
+    pids_limit: 256
+
+  api:
+    <<: *hardening
+    image: ${CORECROW_IMAGE:?The candidate image under test}
+    container_name: corecrow-staging-api
+    env_file: [/etc/blackpolar/corecrow-staging.env]
+    environment: { NORTH_DATA_IMPORT_WORKER_ENABLED: "false", NORTH_VIEW_WARMUP_ENABLED: "false", CONTACT_NOTIFICATIONS_ENABLED: "false" }
+    networks: [staging]
+    ports: ["127.0.0.1:4200:4000"]
+    cap_drop: [ALL]
+    cpus: 1
+    mem_limit: 1g
+    cpu_shares: 256
+    pids_limit: 256
+    depends_on: [db, minio]
+
+  worker:
+    <<: *hardening
+    image: ${CORECROW_IMAGE:?}
+    container_name: corecrow-staging-worker
+    command: ["node", "dist/dataset-import-worker.js"]
+    env_file: [/etc/blackpolar/corecrow-staging.env]
+    networks: [staging]
+    cap_drop: [ALL]
+    # Same cap as the production worker, so import timings compare. Benchmarks vary these (see README matrix).
+    cpus: ${STAGING_WORKER_CPUS:-1.5}
+    mem_limit: ${STAGING_WORKER_MEMORY:-2g}
+    memswap_limit: ${STAGING_WORKER_MEMORY:-2g}
+    cpu_shares: 256
+    pids_limit: 256
+    depends_on: [db, minio, clamav]
+
+networks:
+  staging:
+    name: corecrow-staging
+    # Not attached to corecrow-api_default: staging cannot reach production containers.

@@ -148,7 +148,7 @@ export const northShowcase = {
         return { fieldId: field!.id, key: field!.key, displayName: field!.displayName, type: field!.canonicalType, operators: item.operators };
       });
       return { bindingId, filterDefinitions, ...result };
-    }, readTransaction), { maxWaiting: 8, signal });
+    }, readTransaction), { maxWaiting: 8, signal, label: "showcase_results" });
   },
 
   /** Publication configuration is authorized and audited like any other publish transition. */
