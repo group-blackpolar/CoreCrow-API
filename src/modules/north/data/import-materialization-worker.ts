@@ -1,11 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "../../../lib/database.js";
+import type { Transaction } from "../../../shared/transaction.js";
 import { DomainError } from "../../../shared/errors.js";
 import { transaction } from "../../../shared/transaction.js";
 import { auditRepository } from "../../audit/repository.js";
 import { preferIdleOrganizations } from "./import-claim-fairness.js";
 import type { DatasetImportMappingColumn } from "./import-analysis-types.js";
-import type { DatasetImportMaterializer, MaterializationColumn } from "./import-materialization-parser.js";
+import type { DatasetImportMaterializer, MaterializationColumn, MaterializationStats } from "./import-materialization-parser.js";
+import { DatasetCopyWriter, LeaseLostError, sweepUnpublishedBatch } from "./import-copy-writer.js";
 import { datasetImportLimits } from "./import-limits.js";
 import { assertAppendAllowed } from "./import-append-policy.js";
 import { ImportStageClock, measurePrismaWait, recordImportStage } from "./import-metrics.js";
@@ -15,8 +17,14 @@ type Claimed = {
   claimToken: string; claimedBy: string; materializationAttempts: number; activationMappingId: string;
   activationRequestedBy: string;
 };
-type Configuration = { leaseMilliseconds: number; heartbeatMilliseconds: number; retryDelayMilliseconds: number; maxAttempts?: number; transactionTimeoutMilliseconds?: number };
-class LeaseLostError extends Error {}
+type Configuration = { leaseMilliseconds: number; heartbeatMilliseconds: number; retryDelayMilliseconds: number; maxAttempts?: number; transactionTimeoutMilliseconds?: number; writer?: "legacy" | "copy" };
+type Plan = Awaited<ReturnType<NorthDatasetImportMaterializationWorker["plan"]>>;
+
+/** Stable across attempts of the same import: rows already written by an earlier attempt are keyed by this ID. */
+function createdFieldId(importId: string, mappingId: string, sourceOrdinal: number) {
+  const hex = createHash("sha256").update(`${importId}:${mappingId}:${sourceOrdinal}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 function mappingColumns(value: Prisma.JsonValue): DatasetImportMappingColumn[] {
   if (!value || typeof value !== "object" || Array.isArray(value) || !("columns" in value) || !Array.isArray(value.columns))
@@ -87,7 +95,7 @@ export class NorthDatasetImportMaterializationWorker {
       const mappedSet = new Set(mappedIds);
       if (activeFields.some((field) => !mappedSet.has(field.id) && !field.nullable))
         throw new DomainError(422, "IMPORT_REQUIRED_FIELD_MISSING", "Import mapping omits an active non-nullable field");
-      const created = definitions.filter((column): column is Extract<DatasetImportMappingColumn, { action: "CREATE" }> => column.action === "CREATE").map((column) => ({ ...column, fieldId: randomUUID() }));
+      const created = definitions.filter((column): column is Extract<DatasetImportMappingColumn, { action: "CREATE" }> => column.action === "CREATE").map((column) => ({ ...column, fieldId: createdFieldId(job.id, mapping.id, column.sourceOrdinal) }));
       const createByOrdinal = new Map(created.map((column) => [column.sourceOrdinal, column]));
       const columns: MaterializationColumn[] = definitions.filter((column) => column.action !== "IGNORE").map((column) => {
         if (column.action === "CREATE") { const value = createByOrdinal.get(column.sourceOrdinal)!; return { sourceOrdinal: column.sourceOrdinal, action: "CREATE", fieldId: value.fieldId, canonicalType: column.canonicalType, nullable: column.nullable ?? true }; }
@@ -95,8 +103,62 @@ export class NorthDatasetImportMaterializationWorker {
         return { sourceOrdinal: column.sourceOrdinal, action: "MAP", fieldId: field.id, canonicalType: field.canonicalType, nullable: field.nullable };
       });
       const duplicates = mapping.definition && typeof mapping.definition === "object" && !Array.isArray(mapping.definition) && (mapping.definition as { duplicates?: unknown }).duplicates === "SKIP_EXACT" ? "SKIP_EXACT" as const : "KEEP" as const;
-      return { mapping, definitions, activeFields, created, columns, duplicates };
+      // An import that already has staged rows is always finished by the writer that started it.
+      const staged = await tx.northDatasetImportBatch.findFirst({ where: { importId: job.id, state: "STAGING" }, select: { id: true } });
+      const writer = staged ? "copy" as const : this.configuration.writer ?? (process.env.NORTH_IMPORT_WRITER === "copy" ? "copy" as const : "legacy" as const);
+      return { mapping, definitions, activeFields, created, columns, duplicates, writer };
     });
+  }
+
+  /** What the activation depends on. Undefined when the claim is no longer ours or the import was cancelled. */
+  private async activationContext(tx: Transaction, job: Claimed, plan: Plan) {
+    const current = await tx.northDatasetImportJob.findFirst({ where: this.where(job) });
+    if (!current || current.cancellationRequestedAt) return undefined;
+    const append = current.activationMode === "APPEND";
+    // Re-checked inside the transaction: the request-time check cannot see a concurrent append.
+    const nextPeriod = append ? await assertAppendAllowed(tx, { organizationId: job.organizationId, datasetId: job.datasetId, importId: job.id, checksum: current.declaredChecksum, periodStart: current.periodStart, periodEnd: current.periodEnd }) : null;
+    const previous = append ? await tx.northDataset.findFirstOrThrow({ where: { id: job.datasetId, organizationId: job.organizationId }, select: { activeRevisionId: true } }) : null;
+    if (append && plan.created.some((field) => field.nullable === false) && previous?.activeRevisionId)
+      throw new DomainError(422, "IMPORT_APPEND_FIELD_NOT_NULLABLE", "New columns must be nullable because earlier periods do not have them");
+    return { append, nextPeriod, previous };
+  }
+
+  private async createSchema(tx: Transaction, job: Claimed, plan: Plan) {
+    for (const field of plan.created) await tx.northDatasetField.create({ data: { id: field.fieldId, organizationId: job.organizationId, datasetId: job.datasetId, key: field.key, displayName: field.displayName, canonicalType: field.canonicalType, nullable: field.nullable ?? true } });
+    const activeFields = [...plan.activeFields, ...plan.created.map((field) => ({ id: field.fieldId, canonicalType: field.canonicalType, semanticType: null, nullable: field.nullable ?? true, status: "ACTIVE" as const }))];
+    const nextSchema = (await tx.northDatasetSchemaVersion.aggregate({ where: { organizationId: job.organizationId, datasetId: job.datasetId }, _max: { version: true } }))._max.version ?? 0;
+    const schema = await tx.northDatasetSchemaVersion.create({ data: { organizationId: job.organizationId, datasetId: job.datasetId, version: nextSchema + 1, createdBy: job.activationRequestedBy } });
+    await tx.northDatasetSchemaVersionField.createMany({ data: activeFields.map((field, ordinal) => ({ organizationId: job.organizationId, datasetId: job.datasetId, schemaVersionId: schema.id, datasetFieldId: field.id, canonicalType: field.canonicalType, semanticType: field.semanticType ?? null, nullable: field.nullable, status: field.status ?? "ACTIVE", ordinal })) });
+    return schema;
+  }
+
+  /** Revision, batch links, active pointer, job completion and audit for a batch that is already PUBLISHED in this transaction. */
+  private async publishRevision(tx: Transaction, job: Claimed, plan: Plan, context: NonNullable<Awaited<ReturnType<NorthDatasetImportMaterializationWorker["activationContext"]>>>, input: { batchId: string; schemaVersionId: string; rows: number; skippedDuplicates: number }) {
+    const { append, nextPeriod, previous } = context;
+    const { batchId, schemaVersionId, rows } = input;
+    const nextRevision = (await tx.northDatasetRevision.aggregate({ where: { organizationId: job.organizationId, datasetId: job.datasetId }, _max: { version: true } }))._max.version ?? 0;
+    const revisionId = randomUUID();
+    const baseRows = previous?.activeRevisionId ? (await tx.northDatasetRevision.findFirstOrThrow({ where: { id: previous.activeRevisionId }, select: { rowCount: true } })).rowCount : 0;
+    await tx.northDatasetRevision.create({ data: { id: revisionId, organizationId: job.organizationId, datasetId: job.datasetId, schemaVersionId, version: nextRevision + 1, mode: append ? "APPEND" : "REPLACE_DATASET", rowCount: baseRows + rows, createdBy: job.activationRequestedBy } });
+    // APPEND keeps every earlier batch of the active revision (same order) and adds the new one last; nothing is rewritten.
+    const kept = previous?.activeRevisionId ? await tx.northDatasetRevisionBatch.findMany({ where: { revisionId: previous.activeRevisionId, organizationId: job.organizationId, datasetId: job.datasetId }, orderBy: { ordinal: "asc" } }) : [];
+    if (kept.length) await tx.northDatasetRevisionBatch.createMany({ data: kept.map((entry) => ({ organizationId: job.organizationId, datasetId: job.datasetId, revisionId, batchId: entry.batchId, ordinal: entry.ordinal })) });
+    await tx.northDatasetRevisionBatch.create({ data: { organizationId: job.organizationId, datasetId: job.datasetId, revisionId, batchId, ordinal: kept.length } });
+    const published = await tx.northDataset.updateMany({ where: { id: job.datasetId, organizationId: job.organizationId }, data: { currentSchemaVersionId: schemaVersionId, activeRevisionId: revisionId, ...(nextPeriod ?? {}) } });
+    if (published.count !== 1) throw new LeaseLostError();
+    const completedAt = this.now();
+    const completed = await tx.northDatasetImportJob.updateMany({ where: this.where(job, completedAt), data: { status: "SUCCEEDED", progress: 100, completedAt, claimedAt: null, claimExpiresAt: null, claimedBy: null, claimToken: null } });
+    if (completed.count !== 1) throw new LeaseLostError();
+    await auditRepository.append(tx, { actorId: job.activationRequestedBy, organizationId: job.organizationId, action: "NORTH_DATASET_REVISION_ACTIVATED", targetType: "NorthDatasetRevision", targetId: revisionId, metadata: { datasetId: job.datasetId, importId: job.id, batchId, mode: append ? "APPEND" : "REPLACE_DATASET", rowCount: rows, duplicates: plan.duplicates, skippedDuplicates: input.skippedDuplicates } });
+  }
+
+  private recordParser(clock: ImportStageClock, stats: MaterializationStats | undefined) {
+    if (!stats) return;
+    clock.add("sandboxDownload", stats.downloadMs);
+    if (stats.countMs) clock.add("countPass", stats.countMs);
+    clock.add("streamPass", stats.streamMs);
+    clock.add("decodeChildOutput", stats.decodeMs);
+    clock.set({ childCpuMs: (stats.countChildCpuMs ?? 0) + (stats.streamChildCpuMs ?? 0), childMaxRssKiB: stats.childMaxRssKiB });
   }
 
   /**
@@ -107,26 +169,16 @@ export class NorthDatasetImportMaterializationWorker {
    * T-007: the workbook is parsed once. The row→batch foreign key is deferred to commit inside this transaction, so the
    * immutable batch is written after the rows with the exact row count and parser version of that single pass.
    */
-  private async activate(job: Claimed, plan: Awaited<ReturnType<NorthDatasetImportMaterializationWorker["plan"]>>, signal: AbortSignal, clock: ImportStageClock) {
+  private async activate(job: Claimed, plan: Plan, signal: AbortSignal, clock: ImportStageClock) {
     const writes = { prismaWaitMs: 0, prismaWaitCpuMs: 0 };
     let bodyEnded = 0;
     const transactionStarted = performance.now();
     const activated = await transaction(async (tx) => {
       const prepareStarted = performance.now();
-      const current = await tx.northDatasetImportJob.findFirst({ where: this.where(job) });
-      if (!current || current.cancellationRequestedAt) return false;
-      const append = current.activationMode === "APPEND";
-      // Re-checked inside the transaction: the request-time check cannot see a concurrent append.
-      const nextPeriod = append ? await assertAppendAllowed(tx, { organizationId: job.organizationId, datasetId: job.datasetId, importId: job.id, checksum: current.declaredChecksum, periodStart: current.periodStart, periodEnd: current.periodEnd }) : null;
-      const previous = append ? await tx.northDataset.findFirstOrThrow({ where: { id: job.datasetId, organizationId: job.organizationId }, select: { activeRevisionId: true } }) : null;
-      if (append && plan.created.some((field) => field.nullable === false) && previous?.activeRevisionId)
-        throw new DomainError(422, "IMPORT_APPEND_FIELD_NOT_NULLABLE", "New columns must be nullable because earlier periods do not have them");
+      const context = await this.activationContext(tx, job, plan);
+      if (!context) return false;
       if (await tx.northDatasetImportBatch.findUnique({ where: { importId: job.id } })) throw new DomainError(409, "IMPORT_ALREADY_MATERIALIZED", "Import already has an immutable batch");
-      for (const field of plan.created) await tx.northDatasetField.create({ data: { id: field.fieldId, organizationId: job.organizationId, datasetId: job.datasetId, key: field.key, displayName: field.displayName, canonicalType: field.canonicalType, nullable: field.nullable ?? true } });
-      const activeFields = [...plan.activeFields, ...plan.created.map((field) => ({ id: field.fieldId, canonicalType: field.canonicalType, semanticType: null, nullable: field.nullable ?? true, status: "ACTIVE" as const }))];
-      const nextSchema = (await tx.northDatasetSchemaVersion.aggregate({ where: { organizationId: job.organizationId, datasetId: job.datasetId }, _max: { version: true } }))._max.version ?? 0;
-      const schema = await tx.northDatasetSchemaVersion.create({ data: { organizationId: job.organizationId, datasetId: job.datasetId, version: nextSchema + 1, createdBy: job.activationRequestedBy } });
-      await tx.northDatasetSchemaVersionField.createMany({ data: activeFields.map((field, ordinal) => ({ organizationId: job.organizationId, datasetId: job.datasetId, schemaVersionId: schema.id, datasetFieldId: field.id, canonicalType: field.canonicalType, semanticType: field.semanticType ?? null, nullable: field.nullable, status: field.status ?? "ACTIVE", ordinal })) });
+      const schema = await this.createSchema(tx, job, plan);
       clock.add("prepare", performance.now() - prepareStarted);
       const batchId = randomUUID();
       let ordinal = 0;
@@ -146,32 +198,12 @@ export class NorthDatasetImportMaterializationWorker {
         },
       );
       clock.add("materialize", performance.now() - materializeStarted);
-      if (parsed.stats) {
-        clock.add("sandboxDownload", parsed.stats.downloadMs);
-        if (parsed.stats.countMs) clock.add("countPass", parsed.stats.countMs);
-        clock.add("streamPass", parsed.stats.streamMs);
-        clock.add("decodeChildOutput", parsed.stats.decodeMs);
-        clock.set({ childCpuMs: (parsed.stats.countChildCpuMs ?? 0) + (parsed.stats.streamChildCpuMs ?? 0), childMaxRssKiB: parsed.stats.childMaxRssKiB });
-      }
+      this.recordParser(clock, parsed.stats);
       clock.set({ rows: ordinal });
       if (parsed.rowCount !== ordinal || (announced !== undefined && announced !== ordinal)) throw new DomainError(503, "IMPORT_MATERIALIZER_UNAVAILABLE", "Workbook materializer is unavailable");
       const publishStarted = performance.now();
-      const skippedDuplicates = parsed.skippedDuplicates ?? 0;
       await tx.northDatasetImportBatch.create({ data: { id: batchId, organizationId: job.organizationId, datasetId: job.datasetId, importId: job.id, schemaVersionId: schema.id, mappingVersionId: plan.mapping.id, sheetOrdinal: plan.mapping.sheetOrdinal, rowCount: ordinal, parserVersion: parsed.parserVersion } });
-      const nextRevision = (await tx.northDatasetRevision.aggregate({ where: { organizationId: job.organizationId, datasetId: job.datasetId }, _max: { version: true } }))._max.version ?? 0;
-      const revisionId = randomUUID();
-      const baseRows = previous?.activeRevisionId ? (await tx.northDatasetRevision.findFirstOrThrow({ where: { id: previous.activeRevisionId }, select: { rowCount: true } })).rowCount : 0;
-      await tx.northDatasetRevision.create({ data: { id: revisionId, organizationId: job.organizationId, datasetId: job.datasetId, schemaVersionId: schema.id, version: nextRevision + 1, mode: append ? "APPEND" : "REPLACE_DATASET", rowCount: baseRows + ordinal, createdBy: job.activationRequestedBy } });
-      // APPEND keeps every earlier batch of the active revision (same order) and adds the new one last; nothing is rewritten.
-      const kept = previous?.activeRevisionId ? await tx.northDatasetRevisionBatch.findMany({ where: { revisionId: previous.activeRevisionId, organizationId: job.organizationId, datasetId: job.datasetId }, orderBy: { ordinal: "asc" } }) : [];
-      if (kept.length) await tx.northDatasetRevisionBatch.createMany({ data: kept.map((entry) => ({ organizationId: job.organizationId, datasetId: job.datasetId, revisionId, batchId: entry.batchId, ordinal: entry.ordinal })) });
-      await tx.northDatasetRevisionBatch.create({ data: { organizationId: job.organizationId, datasetId: job.datasetId, revisionId, batchId, ordinal: kept.length } });
-      const published = await tx.northDataset.updateMany({ where: { id: job.datasetId, organizationId: job.organizationId }, data: { currentSchemaVersionId: schema.id, activeRevisionId: revisionId, ...(nextPeriod ?? {}) } });
-      if (published.count !== 1) throw new LeaseLostError();
-      const completedAt = this.now();
-      const completed = await tx.northDatasetImportJob.updateMany({ where: this.where(job, completedAt), data: { status: "SUCCEEDED", progress: 100, completedAt, claimedAt: null, claimExpiresAt: null, claimedBy: null, claimToken: null } });
-      if (completed.count !== 1) throw new LeaseLostError();
-      await auditRepository.append(tx, { actorId: job.activationRequestedBy, organizationId: job.organizationId, action: "NORTH_DATASET_REVISION_ACTIVATED", targetType: "NorthDatasetRevision", targetId: revisionId, metadata: { datasetId: job.datasetId, importId: job.id, batchId, mode: append ? "APPEND" : "REPLACE_DATASET", rowCount: ordinal, duplicates: plan.duplicates, skippedDuplicates } });
+      await this.publishRevision(tx, job, plan, context, { batchId, schemaVersionId: schema.id, rows: ordinal, skippedDuplicates: parsed.skippedDuplicates ?? 0 });
       clock.add("publish", performance.now() - publishStarted);
       bodyEnded = performance.now();
       return true;
@@ -182,6 +214,38 @@ export class NorthDatasetImportMaterializationWorker {
     // which runs inside transaction: these are nested intervals, not a sum.
     clock.set({ prismaWaitMs: writes.prismaWaitMs, prismaWaitCpuMs: writes.prismaWaitCpuMs, concurrentParts: ["transaction", "materialize", "sandboxDownload", "countPass", "streamPass", "decodeChildOutput"] });
     return activated;
+  }
+
+  /**
+   * NORTH_IMPORT_WRITER=copy (T-006, ADR-DE2-001 §6): rows go to an unpublished batch, one fenced transaction per block, and
+   * a short transaction publishes it. Fields, schema, revision and the active pointer still appear together or not at all.
+   */
+  private async activateStaged(job: Claimed, plan: Plan, signal: AbortSignal, clock: ImportStageClock) {
+    // Fail before writing anything; checked again when publishing.
+    if (!await transaction((tx) => this.activationContext(tx, job, plan))) return false;
+    const { columns, duplicates } = plan;
+    const { sheetOrdinal, headerRow, id: mappingVersionId } = plan.mapping;
+    const writer = await clock.part("stagingOpen", () => DatasetCopyWriter.open(job, { mappingVersionId, sheetOrdinal, headerRow, columns, duplicates }));
+    try {
+      const parsed = await clock.part("materialize", () => this.materializer.materialize({ storageKey: job.storageKey, storageVersionId: job.storageVersionId, sheetOrdinal, headerRow, columns, duplicates, signal }, { rows: (batch) => writer.rows(batch) }));
+      this.recordParser(clock, parsed.stats);
+      const rows = await clock.part("stagingFinish", () => writer.finish());
+      if (parsed.rowCount !== rows) throw new DomainError(503, "IMPORT_MATERIALIZER_UNAVAILABLE", "Workbook materializer is unavailable");
+      clock.add("copy", writer.stats.copyMs);
+      clock.add("copyWait", writer.stats.waitMs);
+      clock.set({ rows, resumedAtRow: writer.stats.resumedAt, copyBlocks: writer.stats.blocks, concurrentParts: ["materialize", "sandboxDownload", "countPass", "streamPass", "decodeChildOutput", "copy", "copyWait", "stagingFinish"] });
+      return await clock.part("publish", () => transaction(async (tx) => {
+        const context = await this.activationContext(tx, job, plan);
+        if (!context) return false;
+        const schema = await this.createSchema(tx, job, plan);
+        const published = await tx.northDatasetImportBatch.updateMany({ where: { id: writer.batchId, importId: job.id, state: "STAGING", rowCount: rows }, data: { state: "PUBLISHED", schemaVersionId: schema.id, parserVersion: parsed.parserVersion } });
+        if (published.count !== 1) throw new LeaseLostError();
+        await this.publishRevision(tx, job, plan, context, { batchId: writer.batchId, schemaVersionId: schema.id, rows, skippedDuplicates: parsed.skippedDuplicates ?? 0 });
+        return true;
+      }, { retries: 0, isolationLevel: "ReadCommitted", timeoutMilliseconds: 60_000 }));
+    } finally {
+      await writer.close();
+    }
   }
 
   private async finish(job: Claimed, retryable: boolean, code: string) {
@@ -224,7 +288,7 @@ export class NorthDatasetImportMaterializationWorker {
   async runOnce() {
     if (await this.recoverExpiredCancellation()) return "CANCELLED" as const;
     const job = await this.claim();
-    if (!job) return "IDLE" as const;
+    if (!job) { await sweepUnpublishedBatch(); return "IDLE" as const; }
     if (job === "EXHAUSTED") return "FAILED" as const;
     const clock = new ImportStageClock("MATERIALIZATION", this.workerId, job.materializationAttempts);
     const outcome = await this.materializeClaimed(job, clock);
@@ -235,7 +299,7 @@ export class NorthDatasetImportMaterializationWorker {
   private async materializeClaimed(job: Claimed, clock: ImportStageClock) {
     try {
       const plan = await clock.part("plan", () => this.plan(job));
-      const activated = await this.withHeartbeat(job, (signal) => this.activate(job, plan, signal, clock));
+      const activated = await this.withHeartbeat(job, (signal) => plan.writer === "copy" ? this.activateStaged(job, plan, signal, clock) : this.activate(job, plan, signal, clock));
       return activated ? "SUCCEEDED" as const : await this.finalizeCancellation(job) ? "CANCELLED" as const : "LEASE_LOST" as const;
     } catch (error) {
       if (error instanceof LeaseLostError || (error instanceof Error && error.name === "AbortError")) return await this.finalizeCancellation(job) ? "CANCELLED" as const : "LEASE_LOST" as const;

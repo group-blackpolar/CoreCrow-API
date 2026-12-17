@@ -258,6 +258,28 @@ those flags to the worker after three consecutive samples with API health over
 Once T-032 (PR #82) is merged, the worker process also has a global job budget across its lanes,
 `NORTH_DATA_IMPORT_WORKER_MAX_ACTIVE_JOBS` (default 2).
 
+## Row writer (Data Engine V2 T-006)
+
+`NORTH_IMPORT_WRITER` chooses how the worker stores rows. Keep it unset (`legacy`) in production until the T-005
+benchmark is approved.
+
+| Value | Behaviour |
+|---|---|
+| `legacy` (default, and any other value) | `createMany` inside the one transaction that also publishes the revision |
+| `copy` | `COPY` in blocks of 10,000 rows into a `STAGING` batch, then a short transaction publishes it |
+
+With `copy`, every block commits its rows and the checkpoint (`rowCount`) together, and only if PostgreSQL confirms in
+that same transaction that the worker still holds the claim. A retry continues after the last committed block. If the
+parser or the mapped fields changed in between, the staged rows are discarded and written again. A `STAGING` batch is
+invisible: queries start from revision links, and a trigger refuses to link a batch that is not `PUBLISHED`.
+
+Rows of a failed or cancelled import are deleted by idle workers, one block per poll. Triggers still reject any change to
+a published batch or its rows, so this cannot reach published data.
+
+Rollback: set `NORTH_IMPORT_WRITER=legacy` (or delete it) and restart the worker. An import that already has staged rows
+is still finished with `copy`. To go back to an older image, first wait until this returns 0:
+`SELECT count(*) FROM "NorthDatasetImportBatch" WHERE "state" <> 'PUBLISHED';`
+
 ## Large workbooks and ClamAV (2026-10-19)
 
 A ~98 MB workbook failed with `IMPORT_MALWARE_SCANNER_UNAVAILABLE`. clamd scans inside the ZIP (~1 GB of XML): it hit its 120 s default `MaxScanTime` (`Heuristics.Limits.Exceeded.MaxScanTime`) while the client had already given up after `CORECROW_CLAMAV_TIMEOUT_MS=30000` waiting for the verdict. The compose file now sets `MaxFileSize 1100M`, `MaxScanSize 3000M`, `MaxScanTime 600000` and the API/worker use `CORECROW_CLAMAV_TIMEOUT_MS=700000` / `CORECROW_CLAMAV_DEADLINE_MS=900000`. After changing the compose file, recreate only the scanner: `docker compose --project-name corecrow-dataset --env-file /etc/blackpolar/corecrow-dataset.env -f <release>/deploy/dataset-services.compose.yml up -d --no-deps clamav`.

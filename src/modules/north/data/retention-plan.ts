@@ -86,7 +86,7 @@ export async function planDatasetRetention(tx: Transaction, policy: RetentionPol
   const datasetIds = [...new Set(revisions.map((revision) => revision.datasetId))];
   if (!datasetIds.length) return { bytesPerRow: 0, plans: [] };
   const links = await tx.$queryRaw<LinkRow[]>`SELECT "revisionId", "batchId" FROM "NorthDatasetRevisionBatch" WHERE "datasetId" IN (${Prisma.join(datasetIds)})`;
-  const batches = await tx.$queryRaw<BatchRow[]>`SELECT "id", "organizationId", "datasetId", "rowCount", "createdAt" FROM "NorthDatasetImportBatch" WHERE "datasetId" IN (${Prisma.join(datasetIds)})`;
+  const batches = await tx.$queryRaw<BatchRow[]>`SELECT "id", "organizationId", "datasetId", "rowCount", "createdAt" FROM "NorthDatasetImportBatch" WHERE "state" = 'PUBLISHED' AND "datasetId" IN (${Prisma.join(datasetIds)})`;
   const [size] = await tx.$queryRaw<Array<{ bytes: bigint; rows: bigint }>>`
     SELECT pg_total_relation_size('"NorthDatasetRow"')::bigint AS bytes, GREATEST(c.reltuples, 0)::bigint AS rows
     FROM pg_class c WHERE c.oid = '"NorthDatasetRow"'::regclass`;
