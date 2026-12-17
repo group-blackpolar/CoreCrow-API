@@ -93,7 +93,8 @@ test("streamed import of ~183k rows is atomic, idempotent and bounded in memory"
   assert.equal(sample.stage, "MATERIALIZATION");
   assert.equal(sample.outcome, "SUCCEEDED");
   assert.equal(sample.rows, expectedRows);
-  for (const part of ["plan", "prepare", "materialize", "countPass", "streamPass", "publish", "commit", "transaction"]) assert.ok(typeof sample.parts[part] === "number", part);
+  for (const part of ["plan", "prepare", "materialize", "streamPass", "publish", "commit", "transaction"]) assert.ok(typeof sample.parts[part] === "number", part);
+  assert.equal(sample.parts.countPass, undefined, "the workbook is parsed once: no counting pass");
   assert.ok(sample.parts.transaction! <= sample.wallMs && sample.parts.materialize! <= sample.parts.transaction! && sample.prismaWaitMs <= sample.parts.streamPass!);
   console.log(`# stage sample: ${JSON.stringify({ wallMs: sample.wallMs, prismaWaitMs: sample.prismaWaitMs, parts: sample.parts })}`);
   assert.ok(peakRss < 1024 * 1048576, "worker process stays under 1 GiB while streaming");

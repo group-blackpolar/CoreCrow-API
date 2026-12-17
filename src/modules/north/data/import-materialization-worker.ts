@@ -103,6 +103,9 @@ export class NorthDatasetImportMaterializationWorker {
    * One transaction owns the whole activation: schema, batch, streamed rows, revision and the active pointer commit
    * together or not at all, so a failed or cancelled import never leaves a partial dataset visible. Rows are inserted as
    * the parser child emits them (bounded batches, real backpressure); nothing accumulates in memory.
+   *
+   * T-007: the workbook is parsed once. The row→batch foreign key is deferred to commit inside this transaction, so the
+   * immutable batch is written after the rows with the exact row count and parser version of that single pass.
    */
   private async activate(job: Claimed, plan: Awaited<ReturnType<NorthDatasetImportMaterializationWorker["plan"]>>, signal: AbortSignal, clock: ImportStageClock) {
     const writes = { prismaWaitMs: 0, prismaWaitCpuMs: 0 };
@@ -127,18 +130,14 @@ export class NorthDatasetImportMaterializationWorker {
       clock.add("prepare", performance.now() - prepareStarted);
       const batchId = randomUUID();
       let ordinal = 0;
-      let rowCount = 0;
-      let skippedDuplicates = 0;
+      let announced: number | undefined;
+      await tx.$executeRaw`SET CONSTRAINTS "NorthDatasetRow_batch_fkey" DEFERRED`;
       const materializeStarted = performance.now();
       const parsed = await this.materializer.materialize(
         { storageKey: job.storageKey, storageVersionId: job.storageVersionId, sheetOrdinal: plan.mapping.sheetOrdinal, headerRow: plan.mapping.headerRow, columns: plan.columns, duplicates: plan.duplicates, signal },
         {
-          // Batches are append-only, so the exact count from the validating pass is known before the first insert.
-          async begin(summary) {
-            rowCount = summary.rowCount;
-            skippedDuplicates = summary.skippedDuplicates;
-            await tx.northDatasetImportBatch.create({ data: { id: batchId, organizationId: job.organizationId, datasetId: job.datasetId, importId: job.id, schemaVersionId: schema.id, mappingVersionId: plan.mapping.id, sheetOrdinal: plan.mapping.sheetOrdinal, rowCount: summary.rowCount, parserVersion: summary.parserVersion } });
-          },
+          // Only called when a validating pass runs first (NORTH_IMPORT_VALIDATE_BEFORE_WRITE=true): a cross-check.
+          async begin(summary) { announced = summary.rowCount; },
           async rows(batch) {
             const start = ordinal;
             await measurePrismaWait(writes, () => tx.northDatasetRow.createMany({ data: batch.map((values, index) => ({ id: randomUUID(), organizationId: job.organizationId, datasetId: job.datasetId, batchId, ordinal: start + index, values: values as Prisma.InputJsonValue })) }));
@@ -149,14 +148,16 @@ export class NorthDatasetImportMaterializationWorker {
       clock.add("materialize", performance.now() - materializeStarted);
       if (parsed.stats) {
         clock.add("sandboxDownload", parsed.stats.downloadMs);
-        clock.add("countPass", parsed.stats.countMs);
+        if (parsed.stats.countMs) clock.add("countPass", parsed.stats.countMs);
         clock.add("streamPass", parsed.stats.streamMs);
         clock.add("decodeChildOutput", parsed.stats.decodeMs);
         clock.set({ childCpuMs: (parsed.stats.countChildCpuMs ?? 0) + (parsed.stats.streamChildCpuMs ?? 0), childMaxRssKiB: parsed.stats.childMaxRssKiB });
       }
       clock.set({ rows: ordinal });
-      if (parsed.rowCount !== ordinal || rowCount !== ordinal) throw new DomainError(503, "IMPORT_MATERIALIZER_UNAVAILABLE", "Workbook materializer is unavailable");
+      if (parsed.rowCount !== ordinal || (announced !== undefined && announced !== ordinal)) throw new DomainError(503, "IMPORT_MATERIALIZER_UNAVAILABLE", "Workbook materializer is unavailable");
       const publishStarted = performance.now();
+      const skippedDuplicates = parsed.skippedDuplicates ?? 0;
+      await tx.northDatasetImportBatch.create({ data: { id: batchId, organizationId: job.organizationId, datasetId: job.datasetId, importId: job.id, schemaVersionId: schema.id, mappingVersionId: plan.mapping.id, sheetOrdinal: plan.mapping.sheetOrdinal, rowCount: ordinal, parserVersion: parsed.parserVersion } });
       const nextRevision = (await tx.northDatasetRevision.aggregate({ where: { organizationId: job.organizationId, datasetId: job.datasetId }, _max: { version: true } }))._max.version ?? 0;
       const revisionId = randomUUID();
       const baseRows = previous?.activeRevisionId ? (await tx.northDatasetRevision.findFirstOrThrow({ where: { id: previous.activeRevisionId }, select: { rowCount: true } })).rowCount : 0;
