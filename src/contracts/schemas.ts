@@ -348,6 +348,12 @@ export const northAnalyticsExportResult = z.object({
   total: z.number().int().nonnegative(), rows: z.number().int().nonnegative(),
   contentBase64: z.string(),
 }).strict();
+export const northAnalyticsExportJob = z.object({ jobId: z.string().min(1) }).strict();
+export const northAnalyticsExportJobStatus = z.object({
+  status: z.enum(["RUNNING", "DONE", "FAILED"]), elapsedMs: z.number().int().nonnegative(),
+  result: northAnalyticsExportResult.optional(),
+  error: z.object({ code: z.string(), message: z.string() }).strict().optional(),
+}).strict();
 const northComparisonPeriod = z.object({ from: z.string(), to: z.string() }).strict();
 export const northAnalyticsBindingResult = northDatasetQueryResult.extend({
   bindingId: id,

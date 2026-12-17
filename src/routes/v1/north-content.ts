@@ -57,16 +57,36 @@ export async function northContentRoutes(app: FastifyInstance) {
   });
   contract(app, {
     method: "POST", url: "/organizations/:organizationId/panels/:panelId/analytics-bindings/:bindingId/export", tag: "NORTH analytics",
-    summary: "Export 100 to all matching rows (CSV or XLSX) of a published binding for the caller's current filters; the range is validated against the real total",
+    summary: "Export 100 to 10 000 rows in the same request (larger exports: export-jobs) (CSV or XLSX) of a published binding for the caller's current filters; the range is validated against the real total",
     params: panelBindingDetailParams,
     body: z.object({
-      format: z.enum(["csv", "xlsx"]), count: z.number().int().min(100),
+      format: z.enum(["csv", "xlsx"]), count: z.number().int().min(100).max(10_000),
       filters: z.array(datasetQueryFilter).max(10).default([]),
       sort: bindingRuntimeOptions.shape.sort, search: bindingRuntimeOptions.shape.search,
       columns: z.array(z.object({ key: z.string().min(1).max(100), label: z.string().trim().min(1).max(100) }).strict()).min(1).max(60).optional(),
     }).strict(),
     response: s.northAnalyticsExportResult, rateLimit: 10,
     run: ({ user, params, body }) => northAnalyticsBindings.export(user.id, params.organizationId, params.panelId, params.bindingId, body),
+  });
+  contract(app, {
+    method: "POST", url: "/organizations/:organizationId/panels/:panelId/analytics-bindings/:bindingId/export-jobs", tag: "NORTH analytics",
+    summary: "Start an export of 100 to all matching rows (CSV or XLSX) in the background and return its id; poll the job for the file",
+    params: panelBindingDetailParams, status: 202,
+    body: z.object({
+      format: z.enum(["csv", "xlsx"]), count: z.number().int().min(100),
+      filters: z.array(datasetQueryFilter).max(10).default([]),
+      sort: bindingRuntimeOptions.shape.sort, search: bindingRuntimeOptions.shape.search,
+      columns: z.array(z.object({ key: z.string().min(1).max(100), label: z.string().trim().min(1).max(100) }).strict()).min(1).max(60).optional(),
+    }).strict(),
+    response: s.northAnalyticsExportJob, rateLimit: 10,
+    run: ({ user, params, body }) => northAnalyticsBindings.startExport(user.id, params.organizationId, params.panelId, params.bindingId, body),
+  });
+  contract(app, {
+    method: "GET", url: "/organizations/:organizationId/analytics-export-jobs/:jobId", tag: "NORTH analytics",
+    summary: "Progress of one of the caller's background exports; carries the file once it is done",
+    params: s.orgParams.extend({ jobId: s.id }),
+    response: s.northAnalyticsExportJobStatus, rateLimit: 120,
+    run: ({ user, params }) => northAnalyticsBindings.readExport(user.id, params.organizationId, params.jobId),
   });
   contract(app, {
     method: "POST", url: "/organizations/:organizationId/panels/:panelId/analytics-bindings/:bindingId/facets", tag: "NORTH analytics",

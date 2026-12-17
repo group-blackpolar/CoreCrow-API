@@ -93,7 +93,7 @@ function compare(a: Scalar | undefined, b: Scalar | undefined, numeric: boolean)
 }
 
 export const northDatasetGroupQuery = {
-  execute(userId: string, organizationId: string, groupId: string, input: GroupQueryInput) {
+  execute(userId: string, organizationId: string, groupId: string, input: GroupQueryInput, signal?: AbortSignal) {
     return gated(() => transaction(async (tx) => {
       const selected = await members(tx, userId, organizationId, groupId, input);
       const query = input.query;
@@ -171,7 +171,7 @@ export const northDatasetGroupQuery = {
         ...query.measures.map((m) => ({ key: m.alias, type: m.operation === "COUNT" || m.operation === "COUNT_DISTINCT" ? "INTEGER" as const : m.operation === "SUM" || m.operation === "AVG" ? "DECIMAL" as const : typeOf(m.fieldId!) })),
       ];
       return { ...base, mode: "AGGREGATE" as const, columns, rows: page, rowCount: page.length, ...(query.includeTotal && groups.length ? { totalRows: rows.length } : {}) };
-    }, readTransaction));
+    }, readTransaction), { signal, label: "group_query" });
   },
 
   /** Union of field keys across the visible member datasets: where each exists, type conflicts and gaps (schema drift between periods). */

@@ -26,6 +26,32 @@ candidate="corecrow-check-$version"
 worker_candidate="corecrow-dataset-worker-check-$version"
 worker_enabled="$(sudo -n docker run --rm --env-file "$runtime" "$image" node -e 'process.stdout.write(process.env.NORTH_DATA_IMPORT_WORKER_ENABLED === "true" ? "true" : "false")')"
 asset_storage_enabled="$(sudo -n docker run --rm --env-file "$runtime" "$image" node -e 'process.stdout.write(process.env.NORTH_ASSET_S3_BUCKET?.trim() ? "true" : "false")')"
+# Worker resource limits come from the root-only runtime file so a redeploy never reverts them. Unset values keep the
+# historical 1.5 CPU / 2 GiB (no swap) and no --cpu-shares, i.e. the same cgroup v2 cpu.weight (100) as the API and the
+# database. Invalid values abort the release before anything is replaced. See docs/DATASET_IMPORT_VPS.md.
+worker_limits_line="$(sudo -n docker run --rm --env-file "$runtime" -e HOST_CPUS="$(nproc)" -e HOST_MEMORY_KIB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" "$image" node -e '
+  const env = (name) => (process.env[name] ?? "").trim().replace(/^(["\x27])(.*)\1$/, "$2");
+  const fail = (message) => { process.stderr.write(`Invalid worker limit: ${message}\n`); process.exit(2); };
+  const bytes = (name, fallback) => {
+    const raw = env(name) || fallback;
+    const match = /^([1-9][0-9]*)([mMgG])$/.exec(raw);
+    if (!match) fail(`${name} must look like 2048m or 4g`);
+    return { raw: raw.toLowerCase(), value: Number(match[1]) * (/[gG]/.test(match[2]) ? 1024 ** 3 : 1024 ** 2) };
+  };
+  const cpusRaw = env("NORTH_DATA_IMPORT_WORKER_CPUS") || "1.5";
+  if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(cpusRaw) || Number(cpusRaw) < 0.5) fail("NORTH_DATA_IMPORT_WORKER_CPUS must be a number of CPUs >= 0.5");
+  if (Number(cpusRaw) > Number(process.env.HOST_CPUS)) fail(`NORTH_DATA_IMPORT_WORKER_CPUS exceeds the ${process.env.HOST_CPUS} host CPUs`);
+  const memory = bytes("NORTH_DATA_IMPORT_WORKER_MEMORY", "2g");
+  if (memory.value < 1024 ** 3) fail("NORTH_DATA_IMPORT_WORKER_MEMORY must be at least 1g (parser child + heap)");
+  if (memory.value > Number(process.env.HOST_MEMORY_KIB) * 1024 / 2) fail("NORTH_DATA_IMPORT_WORKER_MEMORY must not exceed half of host memory");
+  const swap = bytes("NORTH_DATA_IMPORT_WORKER_MEMORY_SWAP", memory.raw);
+  if (swap.value < memory.value) fail("NORTH_DATA_IMPORT_WORKER_MEMORY_SWAP must be >= NORTH_DATA_IMPORT_WORKER_MEMORY (equal = no swap)");
+  const shares = env("NORTH_DATA_IMPORT_WORKER_CPU_SHARES");
+  if (shares && !(/^[0-9]+$/.test(shares) && Number(shares) >= 2 && Number(shares) <= 262144)) fail("NORTH_DATA_IMPORT_WORKER_CPU_SHARES must be an integer 2..262144");
+  process.stdout.write([`--cpus=${cpusRaw}`, `--memory=${memory.raw}`, `--memory-swap=${swap.raw}`, ...(shares ? [`--cpu-shares=${shares}`] : [])].join(" "));
+')" || { echo 'Invalid dataset worker resource limits; current release remains running'; exit 1; }
+read -r -a worker_limits <<< "$worker_limits_line"
+[[ ${#worker_limits[@]} -ge 3 ]] || { echo 'Dataset worker resource limits could not be resolved'; exit 1; }
 sudo -n docker run -d --name "$candidate" --security-opt no-new-privileges:true --cap-drop ALL --pids-limit 512 --network "$network" --env-file "$runtime" -e CONTACT_NOTIFICATIONS_ENABLED=false -e NORTH_VIEW_WARMUP_ENABLED=false -p 127.0.0.1:4101:4000 "$image" >/dev/null
 cleanup() {
   sudo -n docker rm -f "$candidate" >/dev/null 2>&1 || true
@@ -56,7 +82,7 @@ if [[ "$worker_enabled" == "true" ]]; then
   sudo -n docker run --rm --network "$network" --env-file "$runtime" "$image" \
     node scripts/verify-dataset-infrastructure.mjs
   sudo -n docker run -d --name "$worker_candidate" --log-opt max-size=50m --log-opt max-file=3 --network "$network" --env-file "$runtime" \
-    --security-opt no-new-privileges:true --pids-limit 256 --memory 2g --memory-swap 2g --cpus 1.5 \
+    --security-opt no-new-privileges:true --pids-limit 256 "${worker_limits[@]}" \
     "$image" node dist/dataset-import-worker.js >/dev/null
   worker_ready=false
   for attempt in {1..10}; do
@@ -69,6 +95,7 @@ if [[ "$worker_enabled" == "true" ]]; then
     sleep 2
   done
   "$worker_ready" || { sudo -n docker logs "$worker_candidate" >&2 || true; echo 'Candidate dataset worker failed; current release remains running'; exit 1; }
+  echo "Candidate dataset worker limits: ${worker_limits[*]}"
 else
   worker_candidate=""
 fi

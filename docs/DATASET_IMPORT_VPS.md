@@ -188,11 +188,97 @@ evidence needed for recovery and audit.
 - The current materialization slice remains bounded to one worksheet, 50,000
   rows and 64 MiB child output. Chunked ingestion, append manifests and
   retention/garbage collection are still separate product work.
-- Dataset workers run with `no-new-privileges`, a 256 PID ceiling, 2 GiB memory
-  limit (including swap) and 1.5 CPU limit. A read-only root filesystem is not
+- Dataset workers run with `no-new-privileges`, a 256 PID ceiling and the
+  configurable CPU/memory limits described in "Worker resource limits" below
+  (default 1.5 CPU, 2 GiB including swap). A read-only root filesystem is not
   enabled because the isolated parser needs bounded writable temporary storage;
   move that scratch space to an explicitly mounted, size-capped `tmpfs` only
   after a production-equivalent parser acceptance test proves compatibility.
+
+## Worker resource limits
+
+`scripts/deploy-vps.sh` reads four optional values from the root-only runtime file
+(`/etc/blackpolar/corecrow.env`) and validates them inside the new image **before**
+any container is replaced; an invalid value aborts the release and leaves the
+running API and worker untouched. Quotes around a value are accepted.
+
+| Variable | Default | Accepted |
+|---|---|---|
+| `NORTH_DATA_IMPORT_WORKER_CPUS` | `1.5` | 0.5 up to the host CPU count, two decimals |
+| `NORTH_DATA_IMPORT_WORKER_MEMORY` | `2g` | `<n>m` or `<n>g`, from 1 GiB up to half of host memory |
+| `NORTH_DATA_IMPORT_WORKER_MEMORY_SWAP` | same as memory (no swap) | ≥ memory |
+| `NORTH_DATA_IMPORT_WORKER_CPU_SHARES` | unset | integer 2–262144 |
+
+Self-hosted installations that set nothing keep exactly the previous limits. The
+release log prints the applied values (`Candidate dataset worker limits: …`).
+
+**What CPU shares do on this host.** The VPS runs cgroup v2 with the systemd
+driver (Docker 29.8, runc 1.5.1). Docker converts `--cpu-shares` to `cpu.weight`;
+measured on the VPS on 2026-12-17: 256 → 35, 512 → 59, 1024 → 100, 2048 → 174.
+Containers without shares (API, database, MinIO, ClamAV) have weight 100. The
+weight only matters while CPUs are contended: it divides CPU time between busy
+siblings of `system.slice` (with `--cpu-shares 512` the worker gets ~59/159 of a
+core it fights the database for). It reserves nothing, is not an absolute
+priority, and `--cpus` remains the hard ceiling. The host has no swap, so
+`--memory-swap` equal to `--memory` is the effective setting either way.
+
+**What can change the limits.** Only `deploy-vps.sh` creates worker containers.
+Restarts (`--restart unless-stopped`) and `docker update` keep a container's
+limits. A failed release restores the previous worker container, which keeps
+the limits it had. Nothing else (systemd units, timers, compose files) touches
+the worker.
+
+**Change limits now, without a release** (takes effect immediately, no restart):
+
+```bash
+sudo docker update --cpus 4 --memory 4g --memory-swap 4g --cpu-shares 512 corecrow-dataset-worker
+```
+
+Roll back the same way (`--cpu-shares 1024` gives weight 100, the same as
+leaving it unset; lowering memory fails if the worker currently uses more, in
+that case wait for the running job):
+
+```bash
+sudo docker update --cpus 1.5 --memory 2g --memory-swap 2g --cpu-shares 1024 corecrow-dataset-worker
+```
+
+A live change is lost at the next release unless the runtime file carries the
+same values. To make it persistent, edit the four variables in
+`/etc/blackpolar/corecrow.env`; to restore the defaults, delete them. Verify with
+`docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.CpuShares}}' corecrow-dataset-worker`
+and `cat /sys/fs/cgroup/system.slice/docker-<id>.scope/cpu.weight`.
+
+`scripts/worker-resource-sample.sh <out.csv>` samples, every ~5 s and read-only,
+CPU usage/throttling, memory current/peak and weight of the worker, API and
+database, host pressure, disk counters, WAL position, active backends and API
+health latency. With `--rollback-on-breach "<docker update flags>"` it applies
+those flags to the worker after three consecutive samples with API health over
+2 s or host CPU pressure over 40 %.
+
+Once T-032 (PR #82) is merged, the worker process also has a global job budget across its lanes,
+`NORTH_DATA_IMPORT_WORKER_MAX_ACTIVE_JOBS` (default 2).
+
+## Row writer (Data Engine V2 T-006)
+
+`NORTH_IMPORT_WRITER` chooses how the worker stores rows. Keep it unset (`legacy`) in production until the T-005
+benchmark is approved.
+
+| Value | Behaviour |
+|---|---|
+| `legacy` (default, and any other value) | `createMany` inside the one transaction that also publishes the revision |
+| `copy` | `COPY` in blocks of 10,000 rows into a `STAGING` batch, then a short transaction publishes it |
+
+With `copy`, every block commits its rows and the checkpoint (`rowCount`) together, and only if PostgreSQL confirms in
+that same transaction that the worker still holds the claim. A retry continues after the last committed block. If the
+parser or the mapped fields changed in between, the staged rows are discarded and written again. A `STAGING` batch is
+invisible: queries start from revision links, and a trigger refuses to link a batch that is not `PUBLISHED`.
+
+Rows of a failed or cancelled import are deleted by idle workers, one block per poll. Triggers still reject any change to
+a published batch or its rows, so this cannot reach published data.
+
+Rollback: set `NORTH_IMPORT_WRITER=legacy` (or delete it) and restart the worker. An import that already has staged rows
+is still finished with `copy`. To go back to an older image, first wait until this returns 0:
+`SELECT count(*) FROM "NorthDatasetImportBatch" WHERE "state" <> 'PUBLISHED';`
 
 ## Large workbooks and ClamAV (2026-10-19)
 

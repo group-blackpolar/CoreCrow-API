@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { appendFile, readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SMTPServer } from "smtp-server";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
 
@@ -1336,6 +1339,57 @@ test(
         assert.equal(approvedAfter.scanStatus, "APPROVED");
         assert.ok(approvedAfter.securityApprovedAt);
         assert.equal(approvedAfter.claimToken, null);
+
+        // T-008: the security stage reads object storage once; scan and validation reuse a private copy that must still
+        // hold the verified bytes, and the copy never outlives the run.
+        const securityCopies = async () => (await readdir(tmpdir())).filter((name) => name.startsWith("corecrow-import-security-"));
+        const copiesBefore = (await securityCopies()).length;
+        let storageReads = 0;
+        const countingStorage = new Proxy(importStorage, {
+          get(target, property, receiver) {
+            const value = Reflect.get(target, property, receiver);
+            if (property === "openPrivateRead") return (...args: unknown[]) => { storageReads += 1; return (value as (...a: unknown[]) => unknown).apply(target, args); };
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+        const singleReadJob = await prepareWorkerJob("worker-single-read");
+        assert.equal(await new NorthDatasetImportWorker("single-read-worker", { storage: countingStorage, scanner: approvedScanner, archiveValidator: approvedArchive, configuration: workerConfiguration }).runOnce(), "SECURITY_APPROVED");
+        assert.equal((await prisma.northDatasetImportJob.findUniqueOrThrow({ where: { id: singleReadJob.id } })).status, "SECURITY_APPROVED");
+        assert.equal(storageReads, 1, "one object-storage read for hash, scan and archive validation");
+        assert.equal((await securityCopies()).length, copiesBefore, "the private copy is removed");
+        // Retire it so the analysis assertions below keep claiming the job they expect.
+        await prisma.northDatasetImportJob.update({ where: { id: singleReadJob.id }, data: { status: "CANCELLED", progress: 100, cancellationRequestedAt: new Date(), cancelledAt: new Date(), completedAt: new Date() } });
+
+        const tamperedJob = await prepareWorkerJob("worker-copy-tampered");
+        const tamperingScanner = {
+          async scan(input: { openPrivateRead: () => Promise<NodeJS.ReadableStream>; signal: AbortSignal }) {
+            for (const name of await securityCopies()) await appendFile(join(tmpdir(), name, "verified.bin"), "x").catch(() => undefined);
+            return approvedScanner.scan(input);
+          },
+        };
+        assert.equal(await new NorthDatasetImportWorker("tampered-copy-worker", { storage: importStorage, scanner: tamperingScanner, archiveValidator: approvedArchive, configuration: workerConfiguration }).runOnce(), "BLOCKED");
+        const tampered = await prisma.northDatasetImportJob.findUniqueOrThrow({ where: { id: tamperedJob.id } });
+        assert.equal(tampered.status, "SECURITY_BLOCKED");
+        assert.equal(tampered.lastErrorCode, "IMPORT_LOCAL_COPY_MODIFIED");
+        assert.equal(tampered.securityApprovedAt, null, "a scan over changed bytes never approves the import");
+        assert.equal((await securityCopies()).length, copiesBefore);
+        const replaced = await prepareWorkerJob("worker-copy-replaced");
+        const replacingArchive = {
+          async validate(input: { openPrivateRead: () => Promise<NodeJS.ReadableStream>; signal: AbortSignal }) {
+            for (const name of await securityCopies()) {
+              const path = join(tmpdir(), name, "verified.bin");
+              const { readFile, writeFile } = await import("node:fs/promises");
+              const bytes = await readFile(path);
+              bytes[bytes.length - 1] ^= 0xff; // same size, different content
+              await writeFile(path, bytes);
+            }
+            return approvedArchive.validate(input);
+          },
+        };
+        assert.equal(await new NorthDatasetImportWorker("replaced-copy-worker", { storage: importStorage, scanner: approvedScanner, archiveValidator: replacingArchive, configuration: workerConfiguration }).runOnce(), "BLOCKED");
+        const replacedAfter = await prisma.northDatasetImportJob.findUniqueOrThrow({ where: { id: replaced.id } });
+        assert.equal(replacedAfter.lastErrorCode, "IMPORT_LOCAL_COPY_MODIFIED");
+        assert.equal(replacedAfter.securityApprovedAt, null);
 
         const analysisWorker = new NorthDatasetImportAnalysisWorker("analysis-worker", {
           async analyze() {

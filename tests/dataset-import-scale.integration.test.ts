@@ -87,6 +87,16 @@ test("streamed import of ~183k rows is atomic, idempotent and bounded in memory"
   console.log(`# streamed import: ${rows} rows persisted in ${seconds.toFixed(1)}s (validate + stream + insert), parent peak RSS ${(peakRss / 1048576).toFixed(0)} MiB, parser ${batch.parserVersion}`);
   assert.equal(batch.rowCount, expectedRows);
   assert.equal(rows, expectedRows);
+  // T-002: the stage sample is recorded on the job, with the nested intervals inside the stage's own wall time
+  const samples = succeeded.job.stageMetrics as Array<{ stage: string; outcome: string; wallMs: number; rows: number; prismaWaitMs: number; parts: Record<string, number> }>;
+  const sample = samples.at(-1)!;
+  assert.equal(sample.stage, "MATERIALIZATION");
+  assert.equal(sample.outcome, "SUCCEEDED");
+  assert.equal(sample.rows, expectedRows);
+  for (const part of ["plan", "prepare", "materialize", "streamPass", "publish", "commit", "transaction"]) assert.ok(typeof sample.parts[part] === "number", part);
+  assert.equal(sample.parts.countPass, undefined, "the workbook is parsed once: no counting pass");
+  assert.ok(sample.parts.transaction! <= sample.wallMs && sample.parts.materialize! <= sample.parts.transaction! && sample.prismaWaitMs <= sample.parts.streamPass!);
+  console.log(`# stage sample: ${JSON.stringify({ wallMs: sample.wallMs, prismaWaitMs: sample.prismaWaitMs, parts: sample.parts })}`);
   assert.ok(peakRss < 1024 * 1048576, "worker process stays under 1 GiB while streaming");
   const dataset2 = await prisma.northDataset.findUniqueOrThrow({ where: { id: dataset.id } });
   assert.ok(dataset2.activeRevisionId);

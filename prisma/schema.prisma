@@ -858,6 +858,8 @@ model NorthDatasetImportJob {
   periodStart             DateTime?                    @db.Date
   periodEnd               DateTime?                    @db.Date
   materializationAttempts Int                          @default(0)
+  /// Per-stage worker measurements (Data Engine V2 T-002): diagnostic only, never returned by the API.
+  stageMetrics            Json?
   createdAt               DateTime                     @default(now())
   updatedAt               DateTime                     @updatedAt
   organization            Organization                 @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -917,22 +919,32 @@ model NorthDatasetImportMappingVersion {
   @@index([organizationId, datasetId, importId, createdAt])
 }
 
+enum NorthDatasetBatchState {
+  STAGING
+  PUBLISHED
+  ABANDONED
+}
+
 model NorthDatasetImportBatch {
   id               String                    @id
   organizationId   String
   datasetId        String
   importId         String                    @unique
-  schemaVersionId  String
+  /// Set when the batch is published (a STAGING batch has no schema version yet).
+  schemaVersionId  String?
   mappingVersionId String
   sheetOrdinal     Int
   rowCount         Int
   parserVersion    String
+  /// STAGING batches are written by blocks (rowCount = checkpoint) and are invisible until PUBLISHED.
+  state            NorthDatasetBatchState    @default(PUBLISHED)
+  planHash         String?
   createdAt        DateTime                  @default(now())
   organization     Organization              @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   dataset          NorthDataset              @relation(fields: [datasetId, organizationId], references: [id, organizationId], onDelete: Restrict)
   import           NorthDatasetImportJob     @relation(fields: [importId, datasetId, organizationId], references: [id, datasetId, organizationId], onDelete: Restrict)
   mapping          NorthDatasetImportMappingVersion @relation(fields: [mappingVersionId, importId, datasetId, organizationId], references: [id, importId, datasetId, organizationId], onDelete: Restrict)
-  schemaVersion    NorthDatasetSchemaVersion @relation(fields: [schemaVersionId, datasetId, organizationId], references: [id, datasetId, organizationId], onDelete: Restrict)
+  schemaVersion    NorthDatasetSchemaVersion? @relation(fields: [schemaVersionId, datasetId, organizationId], references: [id, datasetId, organizationId], onDelete: Restrict)
   rows             NorthDatasetRow[]
   revisions        NorthDatasetRevisionBatch[]
 

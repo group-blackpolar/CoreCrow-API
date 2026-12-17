@@ -142,8 +142,8 @@ const mapping = [
   { sourceOrdinal: 1, action: "CREATE" as const, fieldId: "consignee", canonicalType: "TEXT" as const, nullable: false },
   { sourceOrdinal: 2, action: "CREATE" as const, fieldId: "weight", canonicalType: "DECIMAL" as const, nullable: false },
 ];
-const materialize = (path: string, onRows: (rows: MaterializedRow[]) => Promise<void>, signal = new AbortController().signal, begin: (summary: { rowCount: number }) => Promise<void> = async () => {}) =>
-  new StreamingDatasetImportMaterializer(storageFor(path)).materialize({ storageKey: "k", storageVersionId: "v", sheetOrdinal: 0, headerRow: 1, columns: mapping, signal }, { begin, rows: onRows });
+const materialize = (path: string, onRows: (rows: MaterializedRow[]) => Promise<void>, signal = new AbortController().signal, begin: (summary: { rowCount: number }) => Promise<void> = async () => {}, validateFirst = false) =>
+  new StreamingDatasetImportMaterializer(storageFor(path), undefined, validateFirst).materialize({ storageKey: "k", storageVersionId: "v", sheetOrdinal: 0, headerRow: 1, columns: mapping, signal }, { begin, rows: onRows });
 
 test("end-to-end: batches are bounded, ordered and flow control holds with a slow consumer", async () => {
   const path = await write("flow.xlsx", baseParts({ sheetXml: generatedSheet(30_000) }));
@@ -163,17 +163,17 @@ test("end-to-end: batches are bounded, ordered and flow control holds with a slo
   assert.equal(seen[1]!["weight"], "0.125");
 });
 
-test("the validating pass reports the exact row count before any row is delivered, and bad data fails before begin", async () => {
+test("validate-first mode (NORTH_IMPORT_VALIDATE_BEFORE_WRITE=true) reports the exact row count before any row is delivered, and bad data fails before begin", async () => {
   const path = await write("count.xlsx", baseParts({ sheetXml: generatedSheet(1_234) }));
   const order: string[] = [];
   let announced = 0;
-  await materialize(path, async (rows) => { order.push(`rows:${rows.length}`); }, undefined, async (summary) => { order.push("begin"); announced = summary.rowCount; });
+  await materialize(path, async (rows) => { order.push(`rows:${rows.length}`); }, undefined, async (summary) => { order.push("begin"); announced = summary.rowCount; }, true);
   assert.equal(order[0], "begin");
   assert.equal(announced, 1_234);
   assert.equal(order.slice(1).reduce((total, entry) => total + Number(entry.split(":")[1]), 0), 1_234);
   const bad = await write("count-bad.xlsx", baseParts({ sheetXml: `<?xml version="1.0"?><worksheet ${NS}><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>d</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>not a date</t></is></c></row></sheetData></worksheet>` }));
   let began = false;
-  await assert.rejects(materialize(bad, async () => {}, undefined, async () => { began = true; }), code("IMPORT_VALUE_TYPE_INVALID"));
+  await assert.rejects(materialize(bad, async () => {}, undefined, async () => { began = true; }, true), code("IMPORT_VALUE_TYPE_INVALID"));
   assert.equal(began, false, "nothing is written when validation fails");
 });
 
@@ -233,7 +233,7 @@ test("SKIP_EXACT drops rows identical to an earlier one, reports the count, and 
   const run = async (duplicates: "KEEP" | "SKIP_EXACT") => {
     const seen: string[] = [];
     let announced = { rowCount: -1, skippedDuplicates: -1 };
-    const result = await new StreamingDatasetImportMaterializer(storageFor(path)).materialize(
+    const result = await new StreamingDatasetImportMaterializer(storageFor(path), undefined, true).materialize(
       { storageKey: "k", storageVersionId: "v", sheetOrdinal: 0, headerRow: 1, columns, duplicates, signal: new AbortController().signal },
       { async begin(summary) { announced = summary; }, async rows(batch) { seen.push(...batch.map((row) => String(row["v"]))); } },
     );
@@ -245,4 +245,25 @@ test("SKIP_EXACT drops rows identical to an earlier one, reports the count, and 
   const skipped = await run("SKIP_EXACT");
   assert.deepEqual(skipped.seen, ["A", "B", "C"], "first occurrences keep their source order");
   assert.deepEqual([skipped.announced.rowCount, skipped.announced.skippedDuplicates, skipped.result.rowCount], [3, 3, 3]);
+
+  // T-007 single pass: no validating pass, no begin(); the same rows and counts come back from the one pass
+  const seen: string[] = [];
+  const single = await new StreamingDatasetImportMaterializer(storageFor(path), undefined, false).materialize(
+    { storageKey: "k", storageVersionId: "v", sheetOrdinal: 0, headerRow: 1, columns, duplicates: "SKIP_EXACT", signal: new AbortController().signal },
+    { async begin() { assert.fail("single pass has no validating pass"); }, async rows(batch) { seen.push(...batch.map((row) => String(row["v"]))); } },
+  );
+  assert.deepEqual(seen, ["A", "B", "C"]);
+  assert.deepEqual([single.rowCount, single.skippedDuplicates], [3, 3]);
+});
+
+test("single pass still fails a workbook whose bad row comes after rows were delivered", async () => {
+  const cell = (ref: string, value: string) => `<c r="${ref}"><v>${value}</v></c>`;
+  const good = Array.from({ length: 1_200 }, (_, index) => `<row r="${index + 2}">${cell(`A${index + 2}`, String(index))}</row>`).join("");
+  const path = await write("late-bad.xlsx", baseParts({ sheetXml: `<?xml version="1.0"?><worksheet ${NS}><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>n</t></is></c></row>${good}<row r="1202">${cell("A1202", "1.5")}</row></sheetData></worksheet>` }));
+  let delivered = 0;
+  await assert.rejects(new StreamingDatasetImportMaterializer(storageFor(path), undefined, false).materialize(
+    { storageKey: "k", storageVersionId: "v", sheetOrdinal: 0, headerRow: 1, columns: [{ sourceOrdinal: 0, action: "CREATE", fieldId: "n", canonicalType: "INTEGER", nullable: false }], signal: new AbortController().signal },
+    { async rows(batch) { delivered += batch.length; } },
+  ), code("IMPORT_VALUE_TYPE_INVALID"));
+  assert.ok(delivered > 0, "rows were delivered before the failure; the worker's transaction is what discards them");
 });
