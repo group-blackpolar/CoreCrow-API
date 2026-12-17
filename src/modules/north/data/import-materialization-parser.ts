@@ -16,15 +16,16 @@ export type MaterializationColumn = {
 export type MaterializedRow = Record<string, string | number | boolean | null>;
 
 /**
- * Two phases over the same pinned object version:
- *  1. a validating pass that coerces every row and discards the output, so a bad workbook fails before anything is
- *     written and the exact row count is known;
- *  2. a streaming pass that delivers bounded batches, in source order, to `rows`. The next batch is not read until the
- *     previous `rows` promise settles (the child blocks on a full pipe); a rejection stops the child.
- * `begin` runs between the phases with the row count and parser version.
+ * One streaming pass over the pinned object version delivers bounded batches, in source order, to `rows`. The next
+ * batch is not read until the previous `rows` promise settles (the child blocks on a full pipe); a rejection stops the
+ * child. Every row is coerced and validated in that pass, so a bad workbook still fails the call; the caller's
+ * transaction is what keeps already-delivered rows invisible (T-007).
+ *
+ * With `validateFirst` (NORTH_IMPORT_VALIDATE_BEFORE_WRITE=true, the pre-T-007 behaviour) a validating pass runs first
+ * and discards its output, so a bad workbook fails before any row is delivered; `begin` then runs between the passes.
  */
 export type DatasetImportMaterializationSink = {
-  begin(summary: { parserVersion: string; rowCount: number; skippedDuplicates: number }): Promise<void>;
+  begin?(summary: { parserVersion: string; rowCount: number; skippedDuplicates: number }): Promise<void>;
   rows(batch: MaterializedRow[]): Promise<void>;
 };
 
@@ -47,7 +48,11 @@ type Summary = { parserVersion: string; rowCount: number; skippedDuplicates: num
 const MAXIMUM_LINE_BYTES = 16 * 1024 * 1024;
 
 export class StreamingDatasetImportMaterializer implements DatasetImportMaterializer {
-  constructor(private readonly storage: ObjectStorage, private readonly limits: DatasetImportLimits = datasetImportLimits()) {}
+  constructor(
+    private readonly storage: ObjectStorage,
+    private readonly limits: DatasetImportLimits = datasetImportLimits(),
+    private readonly validateFirst = process.env.NORTH_IMPORT_VALIDATE_BEFORE_WRITE === "true",
+  ) {}
 
   async materialize(input: Parameters<DatasetImportMaterializer["materialize"]>[0], sink: DatasetImportMaterializationSink) {
     const sandbox = await createParserSandbox(this.storage, input, this.limits, "materialization", "IMPORT_MATERIALIZER_SANDBOX_UNAVAILABLE").catch((error: unknown) => {
@@ -56,10 +61,11 @@ export class StreamingDatasetImportMaterializer implements DatasetImportMaterial
     });
     try {
       const mappingPath = await sandbox.writeMapping({ sheetOrdinal: input.sheetOrdinal, headerRow: input.headerRow, duplicates: input.duplicates ?? "KEEP", columns: input.columns });
+      if (!this.validateFirst) return await this.run(sandbox, "materialize", mappingPath, input.signal, (rows) => sink.rows(rows));
       const counted = await this.run(sandbox, "count", mappingPath, input.signal, async () => {});
-      await sink.begin({ parserVersion: counted.parserVersion, rowCount: counted.rowCount, skippedDuplicates: counted.skippedDuplicates });
+      await sink.begin?.({ parserVersion: counted.parserVersion, rowCount: counted.rowCount, skippedDuplicates: counted.skippedDuplicates });
       const streamed = await this.run(sandbox, "materialize", mappingPath, input.signal, (rows) => sink.rows(rows));
-      if (streamed.rowCount !== counted.rowCount) throw new DomainError(503, "IMPORT_MATERIALIZER_UNAVAILABLE", "Workbook materializer is unavailable");
+      if (streamed.rowCount !== counted.rowCount || streamed.skippedDuplicates !== counted.skippedDuplicates) throw new DomainError(503, "IMPORT_MATERIALIZER_UNAVAILABLE", "Workbook materializer is unavailable");
       return streamed;
     } finally {
       await sandbox.cleanup();
