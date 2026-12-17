@@ -177,6 +177,12 @@ async function materialize(book, mapping, limits, emit) {
   return { rowCount, skipped };
 }
 
+// Own resource usage, reported with the result (diagnostic only; T-002).
+function usage() {
+  const value = process.resourceUsage();
+  return { maxRssKiB: value.maxRSS, cpuMs: Math.round((value.userCPUTime + value.systemCPUTime) / 1000) };
+}
+
 async function main() {
   const [path, mode, mappingPath, limitsPath, spillDirectory] = process.argv.slice(2);
   if (!path || !limitsPath || !spillDirectory) fail("IMPORT_ANALYZER_INVALID_INPUT");
@@ -187,9 +193,9 @@ async function main() {
       if (!mappingPath || mappingPath === "-") fail("IMPORT_ANALYZER_INVALID_INPUT");
       const mapping = JSON.parse(fs.readFileSync(mappingPath, "utf8"));
       const { rowCount, skipped } = await materialize(book, mapping, limits, mode === "materialize");
-      await write(`${JSON.stringify({ ok: true, done: true, parserVersion: PARSER_VERSION, rowCount, skippedDuplicates: skipped, maxRssKiB: process.resourceUsage().maxRSS })}\n`);
+      await write(`${JSON.stringify({ ok: true, done: true, parserVersion: PARSER_VERSION, rowCount, skippedDuplicates: skipped, ...usage() })}\n`);
     } else {
-      await write(JSON.stringify({ ok: true, workbook: await analyze(book, limits), parserVersion: PARSER_VERSION, maxRssKiB: process.resourceUsage().maxRSS }));
+      await write(JSON.stringify({ ok: true, workbook: await analyze(book, limits), parserVersion: PARSER_VERSION, ...usage() }));
     }
   } finally {
     book.close();

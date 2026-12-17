@@ -8,6 +8,7 @@ import { validateUploadedDatasetImport } from "./import-policy.js";
 import { northDatasetImportWorkerRepository as repo } from "./import-worker-repository.js";
 import type { DatasetImportMalwareScanner } from "./import-malware-scanner.js";
 import type { DatasetImportArchiveValidator } from "./import-archive-validator.js";
+import { ImportStageClock, recordImportStage } from "./import-metrics.js";
 
 type ClaimedJob = NonNullable<Awaited<ReturnType<typeof repo.find>>> & { claimToken: string; claimedBy: string };
 type AuditAppender = typeof auditRepository.append;
@@ -170,6 +171,7 @@ export class NorthDatasetImportWorker {
       checksum: digest.digest("hex"),
       prefix: Uint8Array.from(prefix),
     });
+    return size;
   }
 
   private immutableVersionId(job: ClaimedJob) {
@@ -291,17 +293,25 @@ export class NorthDatasetImportWorker {
     const job = await this.claim();
     if (!job) return "IDLE" as const;
     if (job === "EXHAUSTED") return "FAILED" as const;
+    const clock = new ImportStageClock("SECURITY", this.workerId, job.attempts);
+    const outcome = await this.secure(job, clock);
+    await recordImportStage(job, clock.finish(outcome));
+    return outcome;
+  }
+
+  private async secure(job: ClaimedJob, clock: ImportStageClock) {
     try {
-      await this.withHeartbeat(job, (signal) => this.verifyPrivateObject(job, signal));
+      const bytes = await clock.part("hashRead", () => this.withHeartbeat(job, (signal) => this.verifyPrivateObject(job, signal)));
+      clock.set({ bytes });
       await this.progress(job, 20, "SCANNING");
-      const verdict = await this.withHeartbeat(job, (signal) => this.dependencies.scanner.scan({
+      const verdict = await clock.part("malwareScan", () => this.withHeartbeat(job, (signal) => this.dependencies.scanner.scan({
         filename: job.filename,
         mime: job.declaredMime,
         size: Number(job.declaredSize),
         checksum: job.declaredChecksum,
         openPrivateRead: () => this.dependencies.storage.openPrivateRead(job.storageKey, this.immutableVersionId(job)),
         signal,
-      }));
+      })));
       if (verdict !== "APPROVED") {
         const scanStatus = verdict === "QUARANTINED" ? "QUARANTINED" : "REJECTED";
         if (!(await this.reject(job, verdict === "QUARANTINED" ? "IMPORT_QUARANTINED" : "IMPORT_MALWARE_REJECTED", scanStatus)))
@@ -309,13 +319,13 @@ export class NorthDatasetImportWorker {
         return "REJECTED" as const;
       }
       await this.progress(job, 35, "APPROVED");
-      await this.withHeartbeat(job, (signal) => this.dependencies.archiveValidator.validate({
+      await clock.part("archiveValidation", () => this.withHeartbeat(job, (signal) => this.dependencies.archiveValidator.validate({
         filename: job.filename,
         size: Number(job.declaredSize),
         checksum: job.declaredChecksum,
         openPrivateRead: () => this.dependencies.storage.openPrivateRead(job.storageKey, this.immutableVersionId(job)),
         signal,
-      }));
+      })));
       if (!(await this.approve(job))) throw new LeaseLostError();
       return "SECURITY_APPROVED" as const;
     } catch (error) {
