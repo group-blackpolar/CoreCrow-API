@@ -43,8 +43,8 @@ test("single-pass materialization persists exactly what the validate-first path 
       await prisma.northDatasetImportJob.update({ where: { id: job.id }, data: { activationMappingId: mapping.id, activationRequestedBy: user.id } });
       return job;
     };
-    const run = async (jobId: string, validateFirst: boolean) => {
-      const worker = new NorthDatasetImportMaterializationWorker(`single-${prefix}`, new StreamingDatasetImportMaterializer(storage, datasetImportLimits(), validateFirst), { leaseMilliseconds: 900_000, heartbeatMilliseconds: 5_000, retryDelayMilliseconds: 1_000 });
+    const run = async (jobId: string, validateFirst: boolean, writer: "legacy" | "copy" = "legacy") => {
+      const worker = new NorthDatasetImportMaterializationWorker(`single-${prefix}`, new StreamingDatasetImportMaterializer(storage, datasetImportLimits(), validateFirst), { leaseMilliseconds: 900_000, heartbeatMilliseconds: 5_000, retryDelayMilliseconds: 1_000, writer });
       const started = Date.now();
       assert.equal(await worker.runOnce(), "SUCCEEDED");
       const seconds = (Date.now() - started) / 1000;
@@ -62,12 +62,17 @@ test("single-pass materialization persists exactly what the validate-first path 
     const legacy = await run(legacyJob.id, true);
     const fields = await prisma.northDatasetField.findMany({ where: { datasetId: dataset.id } });
     const byKey = new Map(fields.map((field) => [field.key, field.id]));
-    const singleJob = await makeJob(sheet.columns.map((column) => ({ sourceOrdinal: column.ordinal, action: "MAP", fieldId: byKey.get(`c${column.ordinal}`)! })));
+    const mapped = sheet.columns.map((column) => ({ sourceOrdinal: column.ordinal, action: "MAP", fieldId: byKey.get(`c${column.ordinal}`)! }));
+    const singleJob = await makeJob(mapped);
     const single = await run(singleJob.id, false);
-    console.log(`# ${label} ${duplicates}: ${single.rows} rows, validate-first ${legacy.seconds.toFixed(1)}s → single pass ${single.seconds.toFixed(1)}s, md5 ${single.md5}`);
+    // T-006: COPY by blocks into an unpublished batch must persist exactly the same as createMany in one transaction.
+    const copied = await run((await makeJob(mapped)).id, false, "copy");
+    console.log(`# ${label} ${duplicates}: ${single.rows} rows, validate-first ${legacy.seconds.toFixed(1)}s → single pass ${single.seconds.toFixed(1)}s → COPY ${copied.seconds.toFixed(1)}s, md5 ${single.md5}`);
     const { seconds: _a, ...legacyResult } = legacy;
     const { seconds: _b, ...singleResult } = single;
+    const { seconds: _c, ...copiedResult } = copied;
     assert.deepEqual(singleResult, legacyResult);
+    assert.deepEqual(copiedResult, legacyResult);
     assert.equal(single.rowCount, single.rows);
     assert.deepEqual([single.first, single.last], [0, single.rows - 1]);
   };

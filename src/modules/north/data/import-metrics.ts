@@ -32,6 +32,9 @@ export type ImportStageSample = {
   childMaxRssKiB?: number;
   prismaWaitMs?: number;
   prismaWaitCpuMs?: number;
+  /** COPY writer (T-006): first row written by this attempt and blocks committed by it. */
+  resumedAtRow?: number;
+  copyBlocks?: number;
   parts: Record<string, number>;
   concurrentParts?: string[];
 };
