@@ -3,6 +3,7 @@ import { Prisma } from "../../../lib/database.js";
 import { DomainError } from "../../../shared/errors.js";
 import { transaction } from "../../../shared/transaction.js";
 import { auditRepository } from "../../audit/repository.js";
+import { preferIdleOrganizations } from "./import-claim-fairness.js";
 import type { DatasetImportMappingColumn } from "./import-analysis-types.js";
 import type { DatasetImportMaterializer, MaterializationColumn } from "./import-materialization-parser.js";
 import { datasetImportLimits } from "./import-limits.js";
@@ -37,7 +38,7 @@ export class NorthDatasetImportMaterializationWorker {
         where: { status: { in: ["READY_TO_ACTIVATE", "ACTIVATING"] }, cancellationRequestedAt: null, activationMappingId: { not: null }, activationRequestedBy: { not: null }, storageVersionId: { not: null }, availableAt: { lte: now }, OR: [{ claimToken: null }, { claimExpiresAt: { lte: now } }] },
         orderBy: [{ availableAt: "asc" }, { createdAt: "asc" }, { id: "asc" }], take: 20,
       });
-      for (const candidate of candidates) {
+      for (const candidate of await preferIdleOrganizations(tx, "ACTIVATING", now, candidates)) {
         if (!candidate.storageVersionId || !candidate.activationMappingId || !candidate.activationRequestedBy) continue;
         if (candidate.materializationAttempts >= (this.configuration.maxAttempts ?? 3)) {
           const exhausted = await tx.northDatasetImportJob.updateMany({ where: { id: candidate.id, status: candidate.status, claimToken: candidate.claimToken, claimExpiresAt: candidate.claimExpiresAt }, data: { status: "FAILED", progress: 100, completedAt: now, lastErrorCode: "IMPORT_MATERIALIZATION_RETRY_EXHAUSTED", claimedAt: null, claimExpiresAt: null, claimedBy: null, claimToken: null } });

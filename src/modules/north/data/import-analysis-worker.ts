@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DomainError } from "../../../shared/errors.js";
 import { transaction } from "../../../shared/transaction.js";
 import { auditRepository } from "../../audit/repository.js";
+import { preferIdleOrganizations } from "./import-claim-fairness.js";
 import { northDatasetImportAnalysisRepository as analysisRepo } from "./import-analysis-repository.js";
 import type { DatasetImportAnalyzer } from "./import-analysis-parser.js";
 import { ImportStageClock, recordImportStage } from "./import-metrics.js";
@@ -24,7 +25,7 @@ export class NorthDatasetImportAnalysisWorker {
         where: { status: { in: ["SECURITY_APPROVED", "ANALYSIS_BLOCKED", "ANALYZING"] }, cancellationRequestedAt: null, availableAt: { lte: now }, OR: [{ claimToken: null }, { claimExpiresAt: { lte: now } }] },
         orderBy: [{ availableAt: "asc" }, { createdAt: "asc" }, { id: "asc" }], take: 20,
       });
-      for (const candidate of candidates) {
+      for (const candidate of await preferIdleOrganizations(tx, "ANALYZING", now, candidates)) {
         if (!candidate.storageVersionId) continue;
         if (candidate.attempts >= candidate.maxAttempts) {
           const exhausted = await tx.northDatasetImportJob.updateMany({

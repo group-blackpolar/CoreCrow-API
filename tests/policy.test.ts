@@ -33,6 +33,8 @@ import {
   createDatasetImportWorkerRuntime,
   datasetImportWorkerRuntimeConfiguration,
   runDatasetImportWorkerLoop,
+  runDatasetImportWorkerLanes,
+  jobBudget,
 } from "../src/modules/north/data/import-worker-runtime.js";
 import { StreamingDatasetImportAnalyzer } from "../src/modules/north/data/import-analysis-parser.js";
 import { StreamingDatasetImportMaterializer } from "../src/modules/north/data/import-materialization-parser.js";
@@ -190,6 +192,74 @@ test("dataset import worker loop stops polling cleanly", async () => {
       assert.fail("A stopped loop must not consume jobs");
     },
   }, { pollMilliseconds: 100 }, alreadyStopped.signal);
+});
+
+test("dataset import stages run in independent lanes and a long job does not block the others", async () => {
+  const valid: NodeJS.ProcessEnv = { DATABASE_URL: "postgresql://corecrow.invalid/corecrow", NORTH_DATA_IMPORT_S3_BUCKET: "b", NORTH_DATA_IMPORT_S3_REGION: "us-east-1", NORTH_DATA_IMPORT_CLAMAV_HOST: "clamav.internal", NORTH_DATA_IMPORT_CLAMAV_PORT: "3310" };
+  const defaults = datasetImportWorkerRuntimeConfiguration(valid);
+  assert.equal(defaults.loops, "lanes");
+  assert.deepEqual(defaults.concurrency, { security: 1, analysis: 1, materialization: 1 });
+  assert.equal(defaults.maxActiveJobs, 2, "global job budget defaults to 2 per worker process");
+  assert.throws(() => datasetImportWorkerRuntimeConfiguration({ ...valid, NORTH_DATA_IMPORT_WORKER_MAX_ACTIVE_JOBS: "0" }), /between 1 and 12/);
+  assert.equal(datasetImportWorkerRuntimeConfiguration({ ...valid, NORTH_DATA_IMPORT_WORKER_LOOPS: "serial" }).loops, "serial");
+  assert.throws(() => datasetImportWorkerRuntimeConfiguration({ ...valid, NORTH_DATA_IMPORT_WORKER_LOOPS: "parallel" }), /must be lanes or serial/);
+  assert.throws(() => datasetImportWorkerRuntimeConfiguration({ ...valid, NORTH_DATA_IMPORT_MATERIALIZATION_CONCURRENCY: "5" }), /between 0 and 4/);
+  assert.throws(() => datasetImportWorkerRuntimeConfiguration({ ...valid, NORTH_DATA_IMPORT_SECURITY_CONCURRENCY: "0", NORTH_DATA_IMPORT_ANALYSIS_CONCURRENCY: "0", NORTH_DATA_IMPORT_MATERIALIZATION_CONCURRENCY: "0" }), /at least one stage/);
+
+  const shutdown = new AbortController();
+  const done: string[] = [];
+  let releaseMaterialization!: () => void;
+  const materializing = new Promise<void>((resolve) => { releaseMaterialization = resolve; });
+  let securityJobs = 2;
+  let securityErrors = 0;
+  const runtime = {
+    runOnce: async () => assert.fail("lanes mode must not use the serial loop"),
+    lanes: [
+      { lane: "materialization" as const, slot: 0, runner: { async runOnce() { await materializing; return "SUCCEEDED"; } } },
+      { lane: "security" as const, slot: 0, runner: { async runOnce() {
+        if (securityErrors++ === 0) throw new Error("transient");
+        if (securityJobs === 0) { releaseMaterialization(); return "IDLE"; }
+        securityJobs -= 1; done.push("security"); return "SECURITY_APPROVED";
+      } } },
+    ],
+  };
+  const results: string[] = [];
+  const errors: string[] = [];
+  const loop = runDatasetImportWorkerLanes(runtime, { pollMilliseconds: 20, loops: "lanes" }, shutdown.signal, {
+    onResult: (result, lane) => { results.push(`${lane}:${result}`); if (result === "SUCCEEDED") shutdown.abort(); },
+    onError: (lane) => errors.push(lane),
+  });
+  await loop;
+  assert.deepEqual(done, ["security", "security"], "security finished two jobs while materialization was still running");
+  assert.deepEqual(errors, ["security-1"], "a failing slot is reported and keeps polling");
+  assert.ok(results.indexOf("security-1:SECURITY_APPROVED") < results.indexOf("materialization-1:SUCCEEDED"));
+});
+
+test("the global job budget caps concurrent jobs across lanes and never starves a lane", async () => {
+  const shutdown = new AbortController();
+  let active = 0;
+  let peak = 0;
+  const finished: Record<string, number> = { security: 0, analysis: 0, materialization: 0 };
+  const slot = (lane: "security" | "analysis" | "materialization", slotIndex: number) => ({ lane, slot: slotIndex, runner: { async runOnce() {
+    if (finished[lane]! >= 3) return "IDLE";
+    active += 1; peak = Math.max(peak, active);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    active -= 1; finished[lane]! += 1;
+    if (Object.values(finished).every((count) => count >= 3)) shutdown.abort();
+    return "DONE";
+  } } });
+  const runtime = { runOnce: async () => "IDLE", lanes: [slot("security", 0), slot("security", 1), slot("analysis", 0), slot("materialization", 0)] };
+  await runDatasetImportWorkerLanes(runtime, { pollMilliseconds: 5, loops: "lanes", maxActiveJobs: 2 }, shutdown.signal);
+  assert.equal(peak, 2, "never more than maxActiveJobs jobs at once");
+  assert.ok(Object.values(finished).every((count) => count >= 3), "every lane still gets its turn");
+  const budget = jobBudget(1);
+  const aborted = new AbortController();
+  assert.equal(await budget.acquire(aborted.signal), true);
+  const pending = budget.acquire(aborted.signal);
+  aborted.abort();
+  assert.equal(await pending, false, "a waiting slot is released on shutdown");
+  budget.release();
+  assert.equal(budget.free, 1);
 });
 
 test("ClamAV INSTREAM scanner frames private bytes and maps clean and infected results", async (t) => {

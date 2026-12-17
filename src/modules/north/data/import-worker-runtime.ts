@@ -13,14 +13,27 @@ import { NorthDatasetImportMaterializationWorker } from "./import-materializatio
 import { StreamingDatasetImportMaterializer, type DatasetImportMaterializer } from "./import-materialization-parser.js";
 
 
+export type DatasetImportLane = "security" | "analysis" | "materialization";
+
 export type DatasetImportWorkerRuntimeConfiguration = {
   workerId: string;
   pollMilliseconds: number;
   worker: DatasetImportWorkerConfiguration;
+  /** "lanes" (default): each stage polls on its own; "serial": the original single loop, kept as a rollback switch. */
+  loops?: "lanes" | "serial";
+  /** Concurrent jobs per stage in this process; 0 turns a stage off (so stages can later run in separate containers). */
+  concurrency?: Record<DatasetImportLane, number>;
+  /** Global budget: jobs this process works on at the same time across every lane, so independent lanes cannot saturate
+   * the host (each job is CPU-heavy: parser child, Prisma serialization, hashing). */
+  maxActiveJobs?: number;
 };
 
 export type DatasetImportWorkerRunner = {
   runOnce(): Promise<string>;
+};
+
+export type DatasetImportWorkerRuntime = DatasetImportWorkerRunner & {
+  lanes: Array<{ lane: DatasetImportLane; slot: number; runner: DatasetImportWorkerRunner }>;
 };
 
 export type DatasetImportWorkerLoopHooks = {
@@ -109,7 +122,21 @@ export function datasetImportWorkerRuntimeConfiguration(
   if (heartbeatMilliseconds >= leaseMilliseconds)
     configurationError("NORTH_DATA_IMPORT_WORKER_HEARTBEAT_MS", "must be less than the lease duration");
 
+  const loops = environment.NORTH_DATA_IMPORT_WORKER_LOOPS?.trim() || "lanes";
+  if (loops !== "lanes" && loops !== "serial") configurationError("NORTH_DATA_IMPORT_WORKER_LOOPS", "must be lanes or serial");
+  const concurrency = {
+    security: integer(environment, "NORTH_DATA_IMPORT_SECURITY_CONCURRENCY", 1, 0, 4),
+    analysis: integer(environment, "NORTH_DATA_IMPORT_ANALYSIS_CONCURRENCY", 1, 0, 4),
+    materialization: integer(environment, "NORTH_DATA_IMPORT_MATERIALIZATION_CONCURRENCY", 1, 0, 4),
+  };
+  if (loops === "lanes" && !concurrency.security && !concurrency.analysis && !concurrency.materialization)
+    configurationError("NORTH_DATA_IMPORT_*_CONCURRENCY", "must enable at least one stage");
+  const maxActiveJobs = integer(environment, "NORTH_DATA_IMPORT_WORKER_MAX_ACTIVE_JOBS", 2, 1, 12);
+
   return {
+    loops,
+    concurrency,
+    maxActiveJobs,
     workerId: environment.NORTH_DATA_IMPORT_WORKER_ID?.trim() || `${hostname()}:${process.pid}`,
     pollMilliseconds: integer(environment, "NORTH_DATA_IMPORT_WORKER_POLL_MS", 1_000, 100, 60_000),
     worker: {
@@ -139,31 +166,32 @@ export async function createDatasetImportWorkerRuntime(
 ) {
   const storage = dependencies.storage ?? datasetImportStorageFromEnvironment();
   await storage.assertImmutableVersioning();
-  const security = new NorthDatasetImportWorker(configuration.workerId, {
-    storage,
-    scanner: dependencies.scanner
-      ?? datasetImportMalwareScannerFromEnvironment({ maximumBytes: configuration.worker.maximumBytes }),
-    archiveValidator: dependencies.archiveValidator ?? new SecureXlsxArchiveValidator(),
-    configuration: configuration.worker,
-  });
-  const analysis = new NorthDatasetImportAnalysisWorker(
-    configuration.workerId,
-    dependencies.analyzer ?? new StreamingDatasetImportAnalyzer(storage),
-    { leaseMilliseconds: configuration.worker.leaseMilliseconds, heartbeatMilliseconds: configuration.worker.heartbeatMilliseconds, retryDelayMilliseconds: configuration.worker.retryDelayMilliseconds },
-  );
-  const materialization = new NorthDatasetImportMaterializationWorker(
-    configuration.workerId,
-    dependencies.materializer ?? new StreamingDatasetImportMaterializer(storage),
-    { leaseMilliseconds: configuration.worker.leaseMilliseconds, heartbeatMilliseconds: configuration.worker.heartbeatMilliseconds, retryDelayMilliseconds: configuration.worker.retryDelayMilliseconds },
-  );
+  const scanner = dependencies.scanner
+    ?? datasetImportMalwareScannerFromEnvironment({ maximumBytes: configuration.worker.maximumBytes });
+  const archiveValidator = dependencies.archiveValidator ?? new SecureXlsxArchiveValidator();
+  const analyzer = dependencies.analyzer ?? new StreamingDatasetImportAnalyzer(storage);
+  const materializer = dependencies.materializer ?? new StreamingDatasetImportMaterializer(storage);
+  const lease = { leaseMilliseconds: configuration.worker.leaseMilliseconds, heartbeatMilliseconds: configuration.worker.heartbeatMilliseconds, retryDelayMilliseconds: configuration.worker.retryDelayMilliseconds };
+  const build: Record<DatasetImportLane, (workerId: string) => DatasetImportWorkerRunner> = {
+    security: (workerId) => new NorthDatasetImportWorker(workerId, { storage, scanner, archiveValidator, configuration: configuration.worker }),
+    analysis: (workerId) => new NorthDatasetImportAnalysisWorker(workerId, analyzer, lease),
+    materialization: (workerId) => new NorthDatasetImportMaterializationWorker(workerId, materializer, lease),
+  };
+  const security = build.security(configuration.workerId);
+  const analysis = build.analysis(configuration.workerId);
+  const materialization = build.materialization(configuration.workerId);
+  const concurrency = configuration.concurrency ?? { security: 1, analysis: 1, materialization: 1 };
+  const lanes = (Object.keys(build) as DatasetImportLane[]).flatMap((lane) =>
+    Array.from({ length: concurrency[lane] }, (_, slot) => ({ lane, slot, runner: build[lane](`${configuration.workerId}/${lane}-${slot + 1}`) })));
   return {
+    lanes,
     async runOnce() {
       const result = await security.runOnce();
       if (result !== "IDLE") return result;
       const analysisResult = await analysis.runOnce();
       return analysisResult === "IDLE" ? materialization.runOnce() : analysisResult;
     },
-  } satisfies DatasetImportWorkerRunner;
+  } satisfies DatasetImportWorkerRuntime;
 }
 
 function wait(milliseconds: number, signal: AbortSignal) {
@@ -179,6 +207,10 @@ function wait(milliseconds: number, signal: AbortSignal) {
   });
 }
 
+/**
+ * Polls one runner. After a job it polls again at once (more work is likely queued); it waits `pollMilliseconds` only
+ * when idle or after an error, so an error never turns into a tight retry loop.
+ */
 export async function runDatasetImportWorkerLoop(
   runner: DatasetImportWorkerRunner,
   configuration: Pick<DatasetImportWorkerRuntimeConfiguration, "pollMilliseconds">,
@@ -186,12 +218,67 @@ export async function runDatasetImportWorkerLoop(
   hooks: DatasetImportWorkerLoopHooks = {},
 ) {
   while (!signal.aborted) {
+    let idle = true;
     try {
       const result = await runner.runOnce();
+      idle = result === "IDLE";
       hooks.onResult?.(result);
     } catch {
       hooks.onError?.();
     }
-    if (!signal.aborted) await wait(configuration.pollMilliseconds, signal);
+    if (idle && !signal.aborted) await wait(configuration.pollMilliseconds, signal);
   }
+}
+
+/** FIFO counting semaphore: the global job budget shared by every lane slot of this process. */
+export function jobBudget(size: number) {
+  let free = size;
+  const waiting: Array<() => void> = [];
+  return {
+    async acquire(signal: AbortSignal) {
+      if (free > 0) { free -= 1; return true; }
+      if (signal.aborted) return false;
+      await new Promise<void>((resolve) => {
+        const wake = () => { signal.removeEventListener("abort", abort); resolve(); };
+        const abort = () => { waiting.splice(waiting.indexOf(wake), 1); resolve(); };
+        waiting.push(wake);
+        signal.addEventListener("abort", abort, { once: true });
+      });
+      return !signal.aborted;
+    },
+    release() {
+      const next = waiting.shift();
+      if (next) next(); else free += 1;
+    },
+    get free() { return free; },
+  };
+}
+
+/**
+ * T-032: one independent loop per stage slot, so a long materialization no longer holds up security checks and analysis
+ * of other uploads. Each slot works one job at a time (backpressure: nothing is claimed without a free slot), every claim
+ * stays lease-fenced in PostgreSQL, and a failing slot only affects itself. Slot loops start staggered so they do not
+ * poll in lockstep. A global budget (`maxActiveJobs`) caps how many slots hold a job at once: a slot takes a token before
+ * it tries to claim and gives it back right after an idle poll or a finished job, so the cap holds across all stages.
+ */
+export async function runDatasetImportWorkerLanes(
+  runtime: DatasetImportWorkerRuntime,
+  configuration: Pick<DatasetImportWorkerRuntimeConfiguration, "pollMilliseconds" | "loops" | "maxActiveJobs">,
+  signal: AbortSignal,
+  hooks: { onResult?: (result: string, lane: string) => void; onError?: (lane: string) => void } = {},
+) {
+  const budget = jobBudget(configuration.maxActiveJobs ?? runtime.lanes.length);
+  if (configuration.loops === "serial")
+    return runDatasetImportWorkerLoop(runtime, configuration, signal, { onResult: (result) => hooks.onResult?.(result, "serial"), onError: () => hooks.onError?.("serial") });
+  await Promise.all(runtime.lanes.map(async ({ lane, slot, runner }, index) => {
+    await wait(Math.floor((configuration.pollMilliseconds * index) / Math.max(1, runtime.lanes.length)), signal);
+    const name = `${lane}-${slot + 1}`;
+    const budgeted: DatasetImportWorkerRunner = {
+      async runOnce() {
+        if (!(await budget.acquire(signal))) return "IDLE";
+        try { return await runner.runOnce(); } finally { budget.release(); }
+      },
+    };
+    await runDatasetImportWorkerLoop(budgeted, configuration, signal, { onResult: (result) => hooks.onResult?.(result, name), onError: () => hooks.onError?.(name) });
+  }));
 }
