@@ -5,6 +5,12 @@ import type { NorthDatasetFieldType } from "../../../lib/database.js";
 import { datasetImportLimits, type DatasetImportLimits } from "./import-limits.js";
 import { createParserSandbox, type ParserSandbox } from "./import-parser-sandbox.js";
 
+/** Diagnostic timings of the two parser passes (T-002). `streamMs` overlaps the sink's own work (inserts). */
+export type MaterializationStats = {
+  downloadMs: number; countMs: number; countChildCpuMs?: number; streamMs: number; streamChildCpuMs?: number;
+  childMaxRssKiB?: number; decodeMs: number;
+};
+
 export type MaterializationColumn = {
   sourceOrdinal: number;
   action: "MAP" | "CREATE";
@@ -40,10 +46,10 @@ export type DatasetImportMaterializer = {
       signal: AbortSignal;
     },
     sink: DatasetImportMaterializationSink,
-  ): Promise<{ parserVersion: string; rowCount: number; skippedDuplicates?: number; maxRssKiB?: number }>;
+  ): Promise<{ parserVersion: string; rowCount: number; skippedDuplicates?: number; maxRssKiB?: number; stats?: MaterializationStats }>;
 };
 
-type Summary = { parserVersion: string; rowCount: number; skippedDuplicates: number; maxRssKiB?: number };
+type Summary = { parserVersion: string; rowCount: number; skippedDuplicates: number; maxRssKiB?: number; cpuMs?: number };
 const MAXIMUM_LINE_BYTES = 16 * 1024 * 1024;
 
 export class StreamingDatasetImportMaterializer implements DatasetImportMaterializer {
@@ -56,17 +62,26 @@ export class StreamingDatasetImportMaterializer implements DatasetImportMaterial
     });
     try {
       const mappingPath = await sandbox.writeMapping({ sheetOrdinal: input.sheetOrdinal, headerRow: input.headerRow, duplicates: input.duplicates ?? "KEEP", columns: input.columns });
-      const counted = await this.run(sandbox, "count", mappingPath, input.signal, async () => {});
+      const decode = { ms: 0 };
+      let started = performance.now();
+      const counted = await this.run(sandbox, "count", mappingPath, input.signal, async () => {}, decode);
+      const countMs = performance.now() - started;
       await sink.begin({ parserVersion: counted.parserVersion, rowCount: counted.rowCount, skippedDuplicates: counted.skippedDuplicates });
-      const streamed = await this.run(sandbox, "materialize", mappingPath, input.signal, (rows) => sink.rows(rows));
+      started = performance.now();
+      const streamed = await this.run(sandbox, "materialize", mappingPath, input.signal, (rows) => sink.rows(rows), decode);
+      const streamMs = performance.now() - started;
       if (streamed.rowCount !== counted.rowCount) throw new DomainError(503, "IMPORT_MATERIALIZER_UNAVAILABLE", "Workbook materializer is unavailable");
-      return streamed;
+      const stats: MaterializationStats = {
+        downloadMs: sandbox.downloadMs, countMs, countChildCpuMs: counted.cpuMs, streamMs, streamChildCpuMs: streamed.cpuMs,
+        childMaxRssKiB: Math.max(counted.maxRssKiB ?? 0, streamed.maxRssKiB ?? 0) || undefined, decodeMs: decode.ms,
+      };
+      return { ...streamed, stats };
     } finally {
       await sandbox.cleanup();
     }
   }
 
-  private async run(sandbox: ParserSandbox, mode: "count" | "materialize", mappingPath: string, signal: AbortSignal, onRows: (rows: MaterializedRow[]) => Promise<void>): Promise<Summary> {
+  private async run(sandbox: ParserSandbox, mode: "count" | "materialize", mappingPath: string, signal: AbortSignal, onRows: (rows: MaterializedRow[]) => Promise<void>, decode = { ms: 0 }): Promise<Summary> {
     const child = sandbox.start(mode, mappingPath);
     let timedOut = false;
     const timeout = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, this.limits.materializationTimeoutMilliseconds);
@@ -83,9 +98,11 @@ export class StreamingDatasetImportMaterializer implements DatasetImportMaterial
       let carry = "";
       const handle = async (line: string) => {
         if (!line) return;
-        const message = JSON.parse(line) as { ok?: boolean; code?: string; done?: boolean; rows?: MaterializedRow[]; parserVersion?: string; rowCount?: number; skippedDuplicates?: number; maxRssKiB?: number };
+        const decodeStarted = performance.now();
+        const message = JSON.parse(line) as { ok?: boolean; code?: string; done?: boolean; rows?: MaterializedRow[]; parserVersion?: string; rowCount?: number; skippedDuplicates?: number; maxRssKiB?: number; cpuMs?: number };
+        decode.ms += performance.now() - decodeStarted;
         if (message.ok === false) failureCode = message.code ?? "IMPORT_MATERIALIZATION_FAILED";
-        else if (message.done && message.parserVersion && typeof message.rowCount === "number") summary = { parserVersion: message.parserVersion, rowCount: message.rowCount, skippedDuplicates: message.skippedDuplicates ?? 0, maxRssKiB: message.maxRssKiB };
+        else if (message.done && message.parserVersion && typeof message.rowCount === "number") summary = { parserVersion: message.parserVersion, rowCount: message.rowCount, skippedDuplicates: message.skippedDuplicates ?? 0, maxRssKiB: message.maxRssKiB, cpuMs: message.cpuMs };
         else if (Array.isArray(message.rows)) {
           rowCount += message.rows.length;
           if (rowCount > this.limits.maximumRows) throw new DomainError(422, "IMPORT_ROW_LIMIT_EXCEEDED", "Workbook exceeds the allowed row count");

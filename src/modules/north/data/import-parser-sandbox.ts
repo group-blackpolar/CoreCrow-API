@@ -17,6 +17,8 @@ export type ParserSandbox = {
   mappingPath(): string;
   writeMapping(value: unknown): Promise<string>;
   cleanup(): Promise<void>;
+  /** Time spent copying the pinned object into the sandbox (T-002). */
+  downloadMs: number;
 };
 
 /**
@@ -42,12 +44,15 @@ export async function createParserSandbox(
     const limitsFile = join(directory, "limits.json");
     await mkdir(spill, { mode: 0o700 });
     await writeFile(limitsFile, JSON.stringify(limits), { mode: 0o600 });
+    const downloadStarted = performance.now();
     await pipeline(await storage.openPrivateRead(input.storageKey, input.storageVersionId), createWriteStream(file, { mode: 0o600 }), { signal: input.signal });
+    const downloadMs = performance.now() - downloadStarted;
     const child = fileURLToPath(new URL("./import-analysis-child.mjs", import.meta.url));
     const reader = fileURLToPath(new URL("./xlsx-stream-reader.mjs", import.meta.url));
     const readable = [directory, dirname(child), reader, await realpath(join(process.cwd(), "node_modules"))];
     const permissionArgs = [...readable.map((path) => `--allow-fs-read=${path}`), `--allow-fs-write=${spill}`];
     return {
+      downloadMs,
       mappingPath: () => join(directory, "mapping.json"),
       async writeMapping(value) {
         const path = join(directory, "mapping.json");

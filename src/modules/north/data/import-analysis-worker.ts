@@ -4,6 +4,7 @@ import { transaction } from "../../../shared/transaction.js";
 import { auditRepository } from "../../audit/repository.js";
 import { northDatasetImportAnalysisRepository as analysisRepo } from "./import-analysis-repository.js";
 import type { DatasetImportAnalyzer } from "./import-analysis-parser.js";
+import { ImportStageClock, recordImportStage } from "./import-metrics.js";
 
 type Claimed = { id: string; organizationId: string; datasetId: string; storageKey: string; storageVersionId: string; claimToken: string; claimedBy: string; attempts: number; maxAttempts: number };
 export type DatasetImportAnalysisWorkerConfiguration = { leaseMilliseconds: number; heartbeatMilliseconds: number; retryDelayMilliseconds: number };
@@ -113,15 +114,27 @@ export class NorthDatasetImportAnalysisWorker {
     const job = await this.claim();
     if (!job) return "IDLE" as const;
     if (job === "EXHAUSTED") return "FAILED" as const;
+    const clock = new ImportStageClock("ANALYSIS", this.workerId, job.attempts);
+    const outcome = await this.analyzeClaimed(job, clock);
+    await recordImportStage(job, clock.finish(outcome));
+    return outcome;
+  }
+
+  private async analyzeClaimed(job: Claimed, clock: ImportStageClock) {
     try {
-      const analyzed = await this.withHeartbeat(job, (signal) => this.analyzer.analyze({ storageKey: job.storageKey, storageVersionId: job.storageVersionId, signal }));
-      const completed = await transaction(async (tx) => {
+      const analyzed = await clock.part("parse", () => this.withHeartbeat(job, (signal) => this.analyzer.analyze({ storageKey: job.storageKey, storageVersionId: job.storageVersionId, signal })));
+      if (analyzed.stats) {
+        clock.add("sandboxDownload", analyzed.stats.downloadMs);
+        clock.add("childParse", analyzed.stats.childWallMs);
+        clock.set({ childCpuMs: analyzed.stats.childCpuMs, childMaxRssKiB: analyzed.stats.childMaxRssKiB, concurrentParts: ["sandboxDownload", "childParse"] });
+      }
+      const completed = await clock.part("persist", () => transaction(async (tx) => {
         const result = await tx.northDatasetImportJob.updateMany({ where: { ...this.where(job), cancellationRequestedAt: null }, data: { status: "AWAITING_MAPPING", progress: 70, claimedAt: null, claimExpiresAt: null, claimedBy: null, claimToken: null } });
         if (!result.count) return false;
         await analysisRepo.createAnalysis(tx, { organizationId: job.organizationId, datasetId: job.datasetId, importId: job.id, parserVersion: analyzed.parserVersion, workbook: analyzed.workbook });
         await auditRepository.append(tx, { organizationId: job.organizationId, action: "NORTH_DATASET_IMPORT_ANALYZED", targetType: "NorthDatasetImportAnalysis", targetId: job.id, metadata: { datasetId: job.datasetId, sheets: analyzed.workbook.sheets.length } });
         return true;
-      });
+      }));
       return completed ? "AWAITING_MAPPING" as const : (await this.finalizeCancellation(job) ? "CANCELLED" as const : "LEASE_LOST" as const);
     } catch (error) {
       if (error instanceof LeaseLostError || (error instanceof Error && error.name === "AbortError")) return await this.finalizeCancellation(job) ? "CANCELLED" as const : "LEASE_LOST" as const;
