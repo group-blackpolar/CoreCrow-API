@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { contract } from "../../contracts/route.js";
+import { callerGone, contract } from "../../contracts/route.js";
 import * as s from "../../contracts/schemas.js";
 import { fail } from "../../shared/errors.js";
 import { northData } from "../../modules/north/data/service.js";
@@ -134,7 +134,7 @@ export async function northDataRoutes(app: FastifyInstance) {
       columns: z.array(z.object({ key: z.string(), type: z.string() })).max(40), rows: z.array(z.record(s.northDatasetQueryScalar)).max(1_000),
       rowCount: z.number().int().nonnegative(), totalRows: z.number().int().nonnegative().optional(), executedAt: s.date,
     }),
-    run: ({ user, params, body }) => northDatasetGroupQuery.execute(user.id, params.organizationId, params.groupId, body),
+    run: ({ user, params, body, reply }) => northDatasetGroupQuery.execute(user.id, params.organizationId, params.groupId, body, callerGone(reply)),
   });
   contract(app, {
     method: "GET", url: "/organizations/:organizationId/dataset-groups/:groupId/fields", tag: "NORTH dataset groups",
@@ -401,6 +401,6 @@ export async function northDataRoutes(app: FastifyInstance) {
     method: "POST", url: "/organizations/:organizationId/datasets/:datasetId/query", tag: "NORTH data queries",
     summary: "Execute a bounded tenant-authorized query against the active immutable revision", params: datasetParams,
     body: datasetQuerySchema, response: s.northDatasetQueryResult, rateLimit: 30,
-    run: ({ user, params, body }) => northDatasetQuery.execute(user.id, params.organizationId, params.datasetId, body),
+    run: ({ user, params, body, reply }) => northDatasetQuery.execute(user.id, params.organizationId, params.datasetId, body, callerGone(reply)),
   });
 }

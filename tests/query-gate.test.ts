@@ -55,3 +55,24 @@ test("no more than the allowed number of queries run at once, even as slots chan
   assert.equal(peak, MAX_CONCURRENT);
   assert.equal(await gated(async () => 3), 3);
 });
+
+test("every gated request reports one outcome: queued abandonment, wasted run, ok, busy (T-033)", async () => {
+  const { queryGateStats } = await import("../src/modules/north/data/query-gate.js");
+  process.env.NORTH_QUERY_GATE_LOG = "false";
+  const before = { ...queryGateStats };
+  const delta = () => Object.fromEntries(Object.entries(queryGateStats).map(([key, value]) => [key, value - before[key as keyof typeof before]]));
+
+  await gated(async () => "fine", { label: "test" });
+  const leaving = new AbortController();
+  await gated(async () => { leaving.abort(); return "nobody waits"; }, { signal: leaving.signal, label: "test" });
+  const slots = fillSlots();
+  const gone = new AbortController();
+  const queued = gated(async () => "never", { signal: gone.signal, label: "test" });
+  gone.abort();
+  await assert.rejects(queued, code("REQUEST_ABORTED"));
+  await assert.rejects(gated(async () => "late", { maxWaitMs: 10, label: "test" }), code("SERVICE_BUSY"));
+  await slots.release();
+  await assert.rejects(gated(async () => { throw new Error("query failed"); }, { label: "test" }), /query failed/);
+  delete process.env.NORTH_QUERY_GATE_LOG;
+  assert.deepEqual(delta(), { ok: 1 + MAX_CONCURRENT, abandonedQueued: 1, callerLeft: 1, busy: 1, error: 1 });
+});

@@ -91,11 +91,11 @@ export const readTransaction = { isolationLevel: "ReadCommitted" as const, timeo
 export { gated };
 
 export const northDatasetQuery = {
-  execute(userId: string, organizationId: string, datasetId: string, query: DatasetQuery) {
+  execute(userId: string, organizationId: string, datasetId: string, query: DatasetQuery, signal?: AbortSignal) {
     return gated(() => transaction(async (tx) => {
       await authorizeDataset(tx, userId, organizationId, datasetId, "north.data.query");
       return executeDatasetQuery(tx, organizationId, datasetId, query);
-    }, readTransaction));
+    }, readTransaction), { signal, label: "dataset_query" });
   },
 };
 
