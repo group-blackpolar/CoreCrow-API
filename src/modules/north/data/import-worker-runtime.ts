@@ -23,6 +23,9 @@ export type DatasetImportWorkerRuntimeConfiguration = {
   loops?: "lanes" | "serial";
   /** Concurrent jobs per stage in this process; 0 turns a stage off (so stages can later run in separate containers). */
   concurrency?: Record<DatasetImportLane, number>;
+  /** Global budget: jobs this process works on at the same time across every lane, so independent lanes cannot saturate
+   * the host (each job is CPU-heavy: parser child, Prisma serialization, hashing). */
+  maxActiveJobs?: number;
 };
 
 export type DatasetImportWorkerRunner = {
@@ -128,10 +131,12 @@ export function datasetImportWorkerRuntimeConfiguration(
   };
   if (loops === "lanes" && !concurrency.security && !concurrency.analysis && !concurrency.materialization)
     configurationError("NORTH_DATA_IMPORT_*_CONCURRENCY", "must enable at least one stage");
+  const maxActiveJobs = integer(environment, "NORTH_DATA_IMPORT_WORKER_MAX_ACTIVE_JOBS", 2, 1, 12);
 
   return {
     loops,
     concurrency,
+    maxActiveJobs,
     workerId: environment.NORTH_DATA_IMPORT_WORKER_ID?.trim() || `${hostname()}:${process.pid}`,
     pollMilliseconds: integer(environment, "NORTH_DATA_IMPORT_WORKER_POLL_MS", 1_000, 100, 60_000),
     worker: {
@@ -225,23 +230,55 @@ export async function runDatasetImportWorkerLoop(
   }
 }
 
+/** FIFO counting semaphore: the global job budget shared by every lane slot of this process. */
+export function jobBudget(size: number) {
+  let free = size;
+  const waiting: Array<() => void> = [];
+  return {
+    async acquire(signal: AbortSignal) {
+      if (free > 0) { free -= 1; return true; }
+      if (signal.aborted) return false;
+      await new Promise<void>((resolve) => {
+        const wake = () => { signal.removeEventListener("abort", abort); resolve(); };
+        const abort = () => { waiting.splice(waiting.indexOf(wake), 1); resolve(); };
+        waiting.push(wake);
+        signal.addEventListener("abort", abort, { once: true });
+      });
+      return !signal.aborted;
+    },
+    release() {
+      const next = waiting.shift();
+      if (next) next(); else free += 1;
+    },
+    get free() { return free; },
+  };
+}
+
 /**
  * T-032: one independent loop per stage slot, so a long materialization no longer holds up security checks and analysis
  * of other uploads. Each slot works one job at a time (backpressure: nothing is claimed without a free slot), every claim
  * stays lease-fenced in PostgreSQL, and a failing slot only affects itself. Slot loops start staggered so they do not
- * poll in lockstep.
+ * poll in lockstep. A global budget (`maxActiveJobs`) caps how many slots hold a job at once: a slot takes a token before
+ * it tries to claim and gives it back right after an idle poll or a finished job, so the cap holds across all stages.
  */
 export async function runDatasetImportWorkerLanes(
   runtime: DatasetImportWorkerRuntime,
-  configuration: Pick<DatasetImportWorkerRuntimeConfiguration, "pollMilliseconds" | "loops">,
+  configuration: Pick<DatasetImportWorkerRuntimeConfiguration, "pollMilliseconds" | "loops" | "maxActiveJobs">,
   signal: AbortSignal,
   hooks: { onResult?: (result: string, lane: string) => void; onError?: (lane: string) => void } = {},
 ) {
+  const budget = jobBudget(configuration.maxActiveJobs ?? runtime.lanes.length);
   if (configuration.loops === "serial")
     return runDatasetImportWorkerLoop(runtime, configuration, signal, { onResult: (result) => hooks.onResult?.(result, "serial"), onError: () => hooks.onError?.("serial") });
   await Promise.all(runtime.lanes.map(async ({ lane, slot, runner }, index) => {
     await wait(Math.floor((configuration.pollMilliseconds * index) / Math.max(1, runtime.lanes.length)), signal);
     const name = `${lane}-${slot + 1}`;
-    await runDatasetImportWorkerLoop(runner, configuration, signal, { onResult: (result) => hooks.onResult?.(result, name), onError: () => hooks.onError?.(name) });
+    const budgeted: DatasetImportWorkerRunner = {
+      async runOnce() {
+        if (!(await budget.acquire(signal))) return "IDLE";
+        try { return await runner.runOnce(); } finally { budget.release(); }
+      },
+    };
+    await runDatasetImportWorkerLoop(budgeted, configuration, signal, { onResult: (result) => hooks.onResult?.(result, name), onError: () => hooks.onError?.(name) });
   }));
 }
