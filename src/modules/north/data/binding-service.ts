@@ -11,7 +11,8 @@ import { allowedBindingFilterSchema, datasetQuerySchema, type AllowedBindingFilt
 import { previousPeriod, selectedPeriod, withPeriod } from "./period.js";
 import { effectiveQuery, facetQuery, outputKeys, referenced } from "./binding-queries.js";
 import { executeDatasetQuery, gated, readTransaction } from "./query-service.js";
-import { toCsv, toXlsx, validateExportCount, type ExportColumn, type ExportValue } from "./export-format.js";
+import { startExportJob, readExportJob, type ExportFile } from "./export-jobs.js";
+import { toCsv, toXlsx, validateExportCount, XLSX_MAX_ROWS, type ExportColumn, type ExportValue } from "./export-format.js";
 
 type BindingInput = { name: string; datasetId: string; query: DatasetQuery; allowedFilters?: AllowedBindingFilter[] };
 
@@ -45,6 +46,10 @@ async function validateAllowedFilters(tx: Transaction, organizationId: string, d
 }
 
 const exportsRunning = new Set<string>();
+/** A request answered in the same call must finish before the proxy in front of the API gives up (Cloudflare: 100 s). */
+const SYNC_EXPORT_TIMEOUT_MS = 90_000;
+/** A background export has no such limit; this only bounds a runaway query. */
+const BULK_EXPORT_TIMEOUT_MS = 240_000;
 
 /** Declarations that only make sense against the dataset schema: the comparison date and the searchable text fields. */
 async function validateQueryDeclarations(tx: Transaction, organizationId: string, datasetId: string, query: DatasetQuery, allowed: AllowedBindingFilter[]) {
@@ -94,6 +99,35 @@ async function authorizedPublishedBinding(tx: Transaction, userId: string, organ
       if (runtimeFilters.length > 10 || runtimeFilters.some((item) => !policy.get(item.fieldId)?.has(item.operator)))
         fail(422, "BINDING_FILTER_NOT_ALLOWED", "A runtime filter is not allowed by this binding");
       return { binding, query, allowed };
+}
+
+type ExportInput = { format: "csv" | "xlsx"; count: number; filters: DatasetQueryFilter[]; sort?: BindingRuntimeOptions["sort"]; search?: string; columns?: ExportColumn[] };
+
+/** The whole export: authorize, ONE query for the rows and the total, write the file, audit it. Slots and transactions are released before the file is written. */
+async function buildExport(userId: string, organizationId: string, panelId: string, bindingId: string, input: ExportInput, { bulk }: { bulk: boolean }): Promise<ExportFile> {
+  if (input.format === "xlsx" && input.count > XLSX_MAX_ROWS) fail(422, "EXPORT_TOO_MANY_ROWS_FOR_XLSX", `An Excel sheet holds up to ${XLSX_MAX_ROWS} rows; export as CSV or narrow the filters`);
+  const out = await gated(() => transaction(async (tx) => {
+    const { binding, query } = await authorizedPublishedBinding(tx, userId, organizationId, panelId, bindingId, input.filters);
+    const outputs = outputKeys(query);
+    const columns = (input.columns?.length ? input.columns : outputs.map((key) => ({ key, label: key })));
+    if (columns.some((column) => !outputs.includes(column.key)) || new Set(columns.map((column) => column.key)).size !== columns.length)
+      fail(422, "EXPORT_COLUMN_NOT_ALLOWED", "Export columns must be distinct output columns of this binding");
+    const base = effectiveQuery(query, input.filters, { ...(input.sort ? { sort: input.sort } : {}), ...(input.search ? { search: input.search } : {}) });
+    // One query for the rows AND the total: paging with OFFSET would re-run the whole aggregate for every page.
+    const result = await executeDatasetQuery(tx, organizationId, binding.datasetId, { ...base, offset: 0, limit: input.count, includeTotal: true } as DatasetQuery, bulk ? BULK_EXPORT_TIMEOUT_MS : SYNC_EXPORT_TIMEOUT_MS, bulk);
+    const total = result.totalRows ?? result.rows.length;
+    validateExportCount(total, input.count);
+    return { binding, columns, total, exported: result.rows as Array<Record<string, ExportValue>> };
+  }, { ...readTransaction, timeoutMilliseconds: (bulk ? BULK_EXPORT_TIMEOUT_MS : SYNC_EXPORT_TIMEOUT_MS) + 5_000 }), { label: "binding_export", ...(bulk ? { maxWaitMs: BULK_EXPORT_TIMEOUT_MS } : {}) });
+  const { binding, columns, total, exported } = out;
+  const data = input.format === "csv" ? Buffer.from(toCsv(columns, exported), "utf8") : toXlsx(columns, exported, binding.name);
+  await transaction((tx) => audit.append(tx, { actorId: userId, organizationId, action: "ANALYTICS_BINDING_EXPORTED", targetType: "NorthAnalyticsBinding", targetId: bindingId, metadata: { panelId, datasetId: binding.datasetId, format: input.format, rows: exported.length, total, filters: input.filters.length, searched: Boolean(input.search) } }));
+  const stamp = new Date().toISOString().slice(0, 10);
+  const name = binding.name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "export";
+  return {
+    format: input.format, filename: `${name}-${stamp}.${input.format}`, total, rows: exported.length, data,
+    mime: input.format === "csv" ? "text/csv;charset=utf-8" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  };
 }
 
 export const northAnalyticsBindings = {
@@ -201,45 +235,33 @@ export const northAnalyticsBindings = {
   },
   /**
    * Export the rows of ONE published binding for the caller's current selection: same authorization, allowlisted filters and sort
-   * as `results`, but the count is chosen by the reader in [100, min(total, 10 000)] and the binding's own page limit does not
+   * as `results`, but the count is chosen by the reader in [100, total] and the binding's own page limit does not
    * apply. Total and range are decided here from the real count, never from the client. One export per user at a time.
+   * `export` answers in the same request (small files); `startExport` runs the same work in the background for any size.
    */
-  async export(userId: string, organizationId: string, panelId: string, bindingId: string, input: { format: "csv" | "xlsx"; count: number; filters: DatasetQueryFilter[]; sort?: BindingRuntimeOptions["sort"]; search?: string; columns?: ExportColumn[] }) {
+  async export(userId: string, organizationId: string, panelId: string, bindingId: string, input: ExportInput) {
     if (exportsRunning.has(userId)) fail(429, "EXPORT_IN_PROGRESS", "Another export is still running");
     exportsRunning.add(userId);
     try {
-      const out = await gated(() => transaction(async (tx) => {
-        const { binding, query } = await authorizedPublishedBinding(tx, userId, organizationId, panelId, bindingId, input.filters);
-        const outputs = outputKeys(query);
-        const columns = (input.columns?.length ? input.columns : outputs.map((key) => ({ key, label: key })));
-        if (columns.some((column) => !outputs.includes(column.key)) || new Set(columns.map((column) => column.key)).size !== columns.length)
-          fail(422, "EXPORT_COLUMN_NOT_ALLOWED", "Export columns must be distinct output columns of this binding");
-        const base = effectiveQuery(query, input.filters, { ...(input.sort ? { sort: input.sort } : {}), ...(input.search ? { search: input.search } : {}) });
-        const page = (offset: number, limit: number) => executeDatasetQuery(tx, organizationId, binding.datasetId, { ...base, offset, limit, includeTotal: true } as DatasetQuery);
-        const probe = await page(0, 1);
-        const total = probe.totalRows ?? probe.rows.length;
-        const count = validateExportCount(total, input.count);
-        const rows: Array<Record<string, ExportValue>> = [];
-        for (let offset = 0; offset < count; offset += 1_000) {
-          const chunk = await page(offset, Math.min(1_000, count - offset));
-          if (!chunk.rows.length) break;
-          rows.push(...(chunk.rows as Array<Record<string, ExportValue>>));
-        }
-        const exported = rows.slice(0, count);
-        const data = input.format === "csv" ? Buffer.from(toCsv(columns, exported), "utf8") : toXlsx(columns, exported, binding.name);
-        return { binding, total, rows: exported.length, data };
-      }, readTransaction), { label: "binding_export" });
-      await transaction((tx) => audit.append(tx, { actorId: userId, organizationId, action: "ANALYTICS_BINDING_EXPORTED", targetType: "NorthAnalyticsBinding", targetId: bindingId, metadata: { panelId, datasetId: out.binding.datasetId, format: input.format, rows: out.rows, total: out.total, filters: input.filters.length, searched: Boolean(input.search) } }));
-      const stamp = new Date().toISOString().slice(0, 10);
-      const name = out.binding.name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "export";
-      return {
-        format: input.format, filename: `${name}-${stamp}.${input.format}`, total: out.total, rows: out.rows,
-        mime: input.format === "csv" ? "text/csv;charset=utf-8" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        contentBase64: out.data.toString("base64"),
-      };
+      const file = await buildExport(userId, organizationId, panelId, bindingId, input, { bulk: false });
+      return { format: file.format, filename: file.filename, total: file.total, rows: file.rows, mime: file.mime, contentBase64: file.data.toString("base64") };
     } finally {
       exportsRunning.delete(userId);
     }
+  },
+  /** Starts an export in the background and returns its id at once; `readExport` reports progress and delivers the file. */
+  async startExport(userId: string, organizationId: string, panelId: string, bindingId: string, input: ExportInput) {
+    if (input.format === "xlsx" && input.count > XLSX_MAX_ROWS) fail(422, "EXPORT_TOO_MANY_ROWS_FOR_XLSX", `An Excel sheet holds up to ${XLSX_MAX_ROWS} rows; export as CSV or narrow the filters`);
+    return { jobId: startExportJob(userId, organizationId, () => buildExport(userId, organizationId, panelId, bindingId, input, { bulk: true }).then((file) => file)) };
+  },
+  async readExport(userId: string, organizationId: string, jobId: string) {
+    const job = readExportJob(userId, organizationId, jobId);
+    const file = job.file;
+    return {
+      status: job.status, elapsedMs: Math.max(0, Date.now() - job.startedAt),
+      ...(file ? { result: { format: file.format, filename: file.filename, total: file.total, rows: file.rows, mime: file.mime, contentBase64: file.data.toString("base64") } } : {}),
+      ...(job.error ? { error: job.error } : {}),
+    };
   },
   /**
    * What a READER may do with a published panel: its components and, for every binding the published document references and

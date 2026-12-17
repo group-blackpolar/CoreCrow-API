@@ -33309,8 +33309,9 @@ paths:
                 additionalProperties: false
   /v1/organizations/{organizationId}/panels/{panelId}/analytics-bindings/{bindingId}/export:
     post:
-      summary: Export 100 to 10 000 rows (CSV or XLSX) of a published binding for the
-        caller's current filters; the range is validated against the real total
+      summary: "Export 100 to 10 000 rows in the same request (larger exports:
+        export-jobs) (CSV or XLSX) of a published binding for the caller's
+        current filters; the range is validated against the real total"
       tags:
         - NORTH analytics
       requestBody:
@@ -33472,6 +33473,375 @@ paths:
                   - total
                   - rows
                   - contentBase64
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/panels/{panelId}/analytics-bindings/{bindingId}/export-jobs:
+    post:
+      summary: Start an export of 100 to all matching rows (CSV or XLSX) in the
+        background and return its id; poll the job for the file
+      tags:
+        - NORTH analytics
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                format:
+                  type: string
+                  enum:
+                    - csv
+                    - xlsx
+                count:
+                  type: integer
+                  minimum: 100
+                filters:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      fieldId:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      operator:
+                        type: string
+                        enum:
+                          - EQ
+                          - NE
+                          - GT
+                          - GTE
+                          - LT
+                          - LTE
+                          - CONTAINS
+                          - IN
+                      value:
+                        anyOf:
+                          - anyOf:
+                              - type: string
+                                maxLength: 4096
+                                nullable: true
+                              - type: number
+                              - type: boolean
+                          - type: array
+                            items:
+                              anyOf:
+                                - type: string
+                                  maxLength: 4096
+                                - type: number
+                                - type: boolean
+                            minItems: 1
+                            maxItems: 100
+                    required:
+                      - fieldId
+                      - operator
+                      - value
+                    additionalProperties: false
+                  maxItems: 10
+                  default: []
+                sort:
+                  type: object
+                  properties:
+                    key:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    direction:
+                      type: string
+                      enum:
+                        - ASC
+                        - DESC
+                  required:
+                    - key
+                    - direction
+                  additionalProperties: false
+                search:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                columns:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      key:
+                        type: string
+                        minLength: 1
+                        maxLength: 100
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 100
+                    required:
+                      - key
+                      - label
+                    additionalProperties: false
+                  minItems: 1
+                  maxItems: 60
+              required:
+                - format
+                - count
+              additionalProperties: false
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: panelId
+          required: true
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: bindingId
+          required: true
+      security:
+        - sessionCookie: []
+      responses:
+        "202":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobId:
+                    type: string
+                    minLength: 1
+                required:
+                  - jobId
+                additionalProperties: false
+        4XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+        5XX:
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      requestId:
+                        type: string
+                      currentRevision:
+                        type: integer
+                        minimum: 1
+                      currentETag:
+                        type: string
+                      bindings:
+                        type: integer
+                        minimum: 0
+                      panels:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - code
+                      - message
+                      - requestId
+                    additionalProperties: false
+                required:
+                  - error
+                additionalProperties: false
+  /v1/organizations/{organizationId}/analytics-export-jobs/{jobId}:
+    get:
+      summary: Progress of one of the caller's background exports; carries the file
+        once it is done
+      tags:
+        - NORTH analytics
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: organizationId
+          required: true
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          in: path
+          name: jobId
+          required: true
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Default Response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - RUNNING
+                      - DONE
+                      - FAILED
+                  elapsedMs:
+                    type: integer
+                    minimum: 0
+                  result:
+                    type: object
+                    properties:
+                      format:
+                        type: string
+                        enum:
+                          - csv
+                          - xlsx
+                      filename:
+                        type: string
+                      mime:
+                        type: string
+                      total:
+                        type: integer
+                        minimum: 0
+                      rows:
+                        type: integer
+                        minimum: 0
+                      contentBase64:
+                        type: string
+                    required:
+                      - format
+                      - filename
+                      - mime
+                      - total
+                      - rows
+                      - contentBase64
+                    additionalProperties: false
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                    required:
+                      - code
+                      - message
+                    additionalProperties: false
+                required:
+                  - status
+                  - elapsedMs
                 additionalProperties: false
         4XX:
           description: Default Response
