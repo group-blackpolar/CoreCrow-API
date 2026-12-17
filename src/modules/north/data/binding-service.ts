@@ -11,7 +11,7 @@ import { allowedBindingFilterSchema, datasetQuerySchema, type AllowedBindingFilt
 import { previousPeriod, selectedPeriod, withPeriod } from "./period.js";
 import { effectiveQuery, facetQuery, outputKeys, referenced } from "./binding-queries.js";
 import { executeDatasetQuery, gated, readTransaction } from "./query-service.js";
-import { toCsv, toXlsx, validateExportCount, type ExportColumn, type ExportValue } from "./export-format.js";
+import { toCsv, toXlsx, validateExportCount, XLSX_MAX_ROWS, type ExportColumn, type ExportValue } from "./export-format.js";
 
 type BindingInput = { name: string; datasetId: string; query: DatasetQuery; allowedFilters?: AllowedBindingFilter[] };
 
@@ -45,6 +45,8 @@ async function validateAllowedFilters(tx: Transaction, organizationId: string, d
 }
 
 const exportsRunning = new Set<string>();
+/** A full export is one long query. It must still answer before the proxy in front of the API gives up (Cloudflare: 100 s). */
+const EXPORT_QUERY_TIMEOUT_MS = 90_000;
 
 /** Declarations that only make sense against the dataset schema: the comparison date and the searchable text fields. */
 async function validateQueryDeclarations(tx: Transaction, organizationId: string, datasetId: string, query: DatasetQuery, allowed: AllowedBindingFilter[]) {
@@ -201,11 +203,12 @@ export const northAnalyticsBindings = {
   },
   /**
    * Export the rows of ONE published binding for the caller's current selection: same authorization, allowlisted filters and sort
-   * as `results`, but the count is chosen by the reader in [100, min(total, 10 000)] and the binding's own page limit does not
+   * as `results`, but the count is chosen by the reader in [100, total] and the binding's own page limit does not
    * apply. Total and range are decided here from the real count, never from the client. One export per user at a time.
    */
   async export(userId: string, organizationId: string, panelId: string, bindingId: string, input: { format: "csv" | "xlsx"; count: number; filters: DatasetQueryFilter[]; sort?: BindingRuntimeOptions["sort"]; search?: string; columns?: ExportColumn[] }) {
     if (exportsRunning.has(userId)) fail(429, "EXPORT_IN_PROGRESS", "Another export is still running");
+    if (input.format === "xlsx" && input.count > XLSX_MAX_ROWS) fail(422, "EXPORT_TOO_MANY_ROWS_FOR_XLSX", `An Excel sheet holds up to ${XLSX_MAX_ROWS} rows; export as CSV or narrow the filters`);
     exportsRunning.add(userId);
     try {
       const out = await gated(() => transaction(async (tx) => {
@@ -215,20 +218,14 @@ export const northAnalyticsBindings = {
         if (columns.some((column) => !outputs.includes(column.key)) || new Set(columns.map((column) => column.key)).size !== columns.length)
           fail(422, "EXPORT_COLUMN_NOT_ALLOWED", "Export columns must be distinct output columns of this binding");
         const base = effectiveQuery(query, input.filters, { ...(input.sort ? { sort: input.sort } : {}), ...(input.search ? { search: input.search } : {}) });
-        const page = (offset: number, limit: number) => executeDatasetQuery(tx, organizationId, binding.datasetId, { ...base, offset, limit, includeTotal: true } as DatasetQuery);
-        const probe = await page(0, 1);
-        const total = probe.totalRows ?? probe.rows.length;
-        const count = validateExportCount(total, input.count);
-        const rows: Array<Record<string, ExportValue>> = [];
-        for (let offset = 0; offset < count; offset += 1_000) {
-          const chunk = await page(offset, Math.min(1_000, count - offset));
-          if (!chunk.rows.length) break;
-          rows.push(...(chunk.rows as Array<Record<string, ExportValue>>));
-        }
-        const exported = rows.slice(0, count);
-        const data = input.format === "csv" ? Buffer.from(toCsv(columns, exported), "utf8") : toXlsx(columns, exported, binding.name);
-        return { binding, total, rows: exported.length, data };
-      }, readTransaction));
+        // One query for the rows AND the total: paging with OFFSET would re-run the whole aggregate for every page.
+        const result = await executeDatasetQuery(tx, organizationId, binding.datasetId, { ...base, offset: 0, limit: input.count, includeTotal: true } as DatasetQuery, EXPORT_QUERY_TIMEOUT_MS);
+        const total = result.totalRows ?? result.rows.length;
+        validateExportCount(total, input.count);
+        return { binding, columns, total, exported: result.rows as Array<Record<string, ExportValue>> };
+      }, { ...readTransaction, timeoutMilliseconds: EXPORT_QUERY_TIMEOUT_MS + 5_000 }))
+        // The file is written after the transaction and the query slot are released.
+        .then(({ binding, columns, total, exported }) => ({ binding, total, rows: exported.length, data: input.format === "csv" ? Buffer.from(toCsv(columns, exported), "utf8") : toXlsx(columns, exported, binding.name) }));
       await transaction((tx) => audit.append(tx, { actorId: userId, organizationId, action: "ANALYTICS_BINDING_EXPORTED", targetType: "NorthAnalyticsBinding", targetId: bindingId, metadata: { panelId, datasetId: out.binding.datasetId, format: input.format, rows: out.rows, total: out.total, filters: input.filters.length, searched: Boolean(input.search) } }));
       const stamp = new Date().toISOString().slice(0, 10);
       const name = out.binding.name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "export";
