@@ -44,9 +44,46 @@ const forbiddenPartPrefixes = [
 const forbiddenParts = new Set(["xl/connections.xml"]);
 const maximumCapturedControlBytes = 256 * 1024;
 
+/**
+ * T-008b: DTD/entity declarations and external relationships are found with a case-insensitive scan instead of
+ * upper-casing every XML chunk. Each pattern character matches exactly the characters that `toUpperCase()` maps onto
+ * it, so the scan rejects everything the upper-cased scan rejected, including non-ASCII spellings such as "ı" (→ "I"),
+ * a first character whose upper case ends with it ("ﬅ" → "ST") and a last one whose upper case starts with it
+ * ("ẙ" → "Y" + ring). Built from this runtime's own case mapping, so it cannot drift from it.
+ */
+const { dtdDeclaration, externalRelationship } = (() => {
+  const upper = Array.from({ length: 0x10000 }, (_, code) => code >= 0xd800 && code <= 0xdfff ? "" : String.fromCharCode(code).toUpperCase());
+  const folds = (target: string, match: "exact" | "endsWith" | "startsWith" = "exact") => {
+    const members = upper.flatMap((value, code) => value && (value === target || (match !== "exact" && value[match](target))) ? [String.fromCharCode(code)] : []);
+    return `[${members.join("").replace(/[\\\]^-]/g, "\\$&")}]`;
+  };
+  const literal = (text: string, first: boolean, last: boolean) =>
+    [...text].map((character, index) => folds(character, first && index === 0 ? "endsWith" : last && index === text.length - 1 ? "startsWith" : "exact")).join("");
+  const quote = (last: boolean) => `(?:${folds('"', last ? "startsWith" : "exact")}|${folds("'", last ? "startsWith" : "exact")})`;
+  return {
+    dtdDeclaration: new RegExp(`${literal("<!DOCTYPE", true, true)}|${literal("<!ENTITY", true, true)}`),
+    externalRelationship: new RegExp(`${literal("TARGETMODE", true, false)}\\s*${folds("=")}\\s*${quote(false)}${literal("EXTERNAL", false, false)}${quote(true)}`),
+  };
+})();
+
 const reject = (code: string, message: string): never => {
   throw new DomainError(422, code, message);
 };
+
+/** Streaming scan of one XML part: call with each decoded chunk in order; throws on the first forbidden declaration. */
+export function ooxmlDeclarationScanner(relationshipPart: boolean) {
+  let tail = "";
+  return (text: string) => {
+    const probe = tail + text;
+    if (dtdDeclaration.test(probe))
+      reject("IMPORT_OOXML_ACTIVE_CONTENT", "DTD and entity declarations are not accepted in OOXML");
+    if (relationshipPart && externalRelationship.test(probe))
+      reject("IMPORT_OOXML_ACTIVE_CONTENT", "External OOXML relationships are not accepted");
+    // 128 original characters: never fewer than the 128 upper-cased ones kept before (upper-casing never shortens
+    // text), so a declaration split across chunks is found whenever it was before.
+    tail = probe.slice(-128);
+  };
+}
 
 function assertEntryMetadata(entry: Entry, limits: DatasetImportArchiveLimits) {
   if ((entry.generalPurposeBitFlag & 0x1) !== 0)
@@ -78,20 +115,14 @@ async function consumeEntry(
   capture: boolean,
 ) {
   let actualSize = 0;
-  let xmlTail = "";
-  const relationshipPart = entry.fileName.toLowerCase().endsWith(".rels");
+  const scan = ooxmlDeclarationScanner(entry.fileName.toLowerCase().endsWith(".rels"));
   let capturedBytes = 0;
   const captured: Buffer[] = [];
   for await (const value of stream) {
     if (signal.aborted) throw signal.reason ?? new Error("Dataset import archive validation aborted");
     const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
     actualSize += chunk.byteLength;
-    const probe = (xmlTail + chunk.toString("utf8")).toUpperCase();
-    if (probe.includes("<!DOCTYPE") || probe.includes("<!ENTITY"))
-      reject("IMPORT_OOXML_ACTIVE_CONTENT", "DTD and entity declarations are not accepted in OOXML");
-    if (relationshipPart && /TARGETMODE\s*=\s*["']EXTERNAL["']/.test(probe))
-      reject("IMPORT_OOXML_ACTIVE_CONTENT", "External OOXML relationships are not accepted");
-    xmlTail = probe.slice(-128);
+    scan(chunk.toString("utf8"));
     if (capture && capturedBytes < maximumCapturedControlBytes) {
       const remaining = maximumCapturedControlBytes - capturedBytes;
       const selected = chunk.byteLength <= remaining ? chunk : chunk.subarray(0, remaining);
