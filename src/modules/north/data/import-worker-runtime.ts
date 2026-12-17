@@ -11,6 +11,7 @@ import type { DatasetImportMalwareScanner } from "./import-malware-scanner.js";
 import type { DatasetImportArchiveValidator } from "./import-archive-validator.js";
 import { NorthDatasetImportMaterializationWorker } from "./import-materialization-worker.js";
 import { StreamingDatasetImportMaterializer, type DatasetImportMaterializer } from "./import-materialization-parser.js";
+import { sweepImportArtifacts } from "./import-artifact.js";
 
 
 export type DatasetImportLane = "security" | "analysis" | "materialization";
@@ -175,7 +176,11 @@ export async function createDatasetImportWorkerRuntime(
   const build: Record<DatasetImportLane, (workerId: string) => DatasetImportWorkerRunner> = {
     security: (workerId) => new NorthDatasetImportWorker(workerId, { storage, scanner, archiveValidator, configuration: configuration.worker }),
     analysis: (workerId) => new NorthDatasetImportAnalysisWorker(workerId, analyzer, lease),
-    materialization: (workerId) => new NorthDatasetImportMaterializationWorker(workerId, materializer, lease),
+    materialization: (workerId) => {
+      const worker = new NorthDatasetImportMaterializationWorker(workerId, materializer, lease);
+      // Idle time removes the artifacts of finished imports (T-007); throttled inside, so slots do not repeat it.
+      return { async runOnce() { const result = await worker.runOnce(); if (result === "IDLE") await sweepImportArtifacts(storage); return result; } };
+    },
   };
   const security = build.security(configuration.workerId);
   const analysis = build.analysis(configuration.workerId);

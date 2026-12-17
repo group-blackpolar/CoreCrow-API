@@ -35,6 +35,9 @@ export type ImportStageSample = {
   /** COPY writer (T-006): first row written by this attempt and blocks committed by it. */
   resumedAtRow?: number;
   copyBlocks?: number;
+  /** T-007 step 2: bytes of the artifact the analysis stored, and whether materialization read the artifact. */
+  artifactBytes?: number;
+  fromArtifact?: boolean;
   parts: Record<string, number>;
   concurrentParts?: string[];
 };

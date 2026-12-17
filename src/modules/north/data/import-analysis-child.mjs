@@ -1,9 +1,13 @@
 // Sandboxed XLSX child (node --permission, empty env, no network/child-process/worker access).
 //   analyze     <file> analyze     -         <limits.json> <spillDir>   -> one small JSON document
+//   analyze     <file> analyze-artifact - ...                            -> same, and writes spill/artifact-<sheet>.tsv.gz (T-007)
 //   materialize <file> materialize <mapping> <limits.json> <spillDir>   -> NDJSON batches, then a final {"ok":true,"done":true} line
 //   count       <file> count       <mapping> <limits.json> <spillDir>   -> same validation and coercion, no rows, only the final line
 // stdout writes honor backpressure: the parent reads the pipe incrementally and the child pauses on a full pipe.
+// When the mapping carries `artifact`, <file> is a verified artifact instead of the workbook: same rows, same coerce().
 import * as fs from "node:fs";
+import * as zlib from "node:zlib";
+import { StringDecoder } from "node:string_decoder";
 import { Buffer } from "node:buffer";
 import process from "node:process";
 import { createHash } from "node:crypto";
@@ -49,14 +53,99 @@ function inferred(value) {
   return "TEXT";
 }
 
-async function analyze(book, limits) {
+// ---------- normalized artifact (T-007 step 2, ADR-DE2-001 §7) ----------
+// One line per row the reader yields: `<row index>\t<cell>\t<cell>...`, COPY-text escaping. A cell is empty (no value)
+// or its reader type followed by its value: `s`/`e` text, `n` the number as JS prints it (round-trips exactly), `d` epoch
+// milliseconds, `b1`/`b0`. Decoding gives back the exact `{ t, v }` cells, so materialize() and coerce() see what they
+// would have seen reading the workbook. Written as gzip members (concatenated members are one valid gzip stream).
+const ESCAPED = { "\\": "\\\\", "\t": "\\t", "\n": "\\n", "\r": "\\r" };
+const UNESCAPED = { "\\": "\\", t: "\t", n: "\n", r: "\r" };
+
+function encodeRow(row) {
+  let line = String(row.index);
+  for (let column = 0; column < row.cells.length; column += 1) {
+    const cell = row.cells[column];
+    line += "\t";
+    if (!cell) continue;
+    if (cell.t === "n") line += `n${cell.v}`;
+    else if (cell.t === "d") line += `d${cell.v.getTime()}`;
+    else if (cell.t === "b") line += cell.v ? "b1" : "b0";
+    // A lone surrogate (from an `_xD800_` escape) would not survive UTF-8: no artifact, materialization reads the workbook.
+    else if (!cell.v.isWellFormed()) throw new Error("text is not well-formed UTF-16");
+    else line += cell.t + cell.v.replace(/[\\\t\n\r]/g, (character) => ESCAPED[character]);
+  }
+  return `${line}\n`;
+}
+
+function decodeRow(line) {
+  const fields = line.split("\t");
+  const index = Number(fields[0]);
+  if (!Number.isSafeInteger(index) || index < 0) fail("IMPORT_ARTIFACT_INVALID");
+  const cells = [];
+  for (let column = 1; column < fields.length; column += 1) {
+    const field = fields[column];
+    if (!field) continue;
+    const t = field[0];
+    const raw = field.slice(1);
+    if (t === "n") cells[column - 1] = { t, v: Number(raw) };
+    else if (t === "d") cells[column - 1] = { t, v: new Date(Number(raw)) };
+    else if (t === "b") cells[column - 1] = { t, v: raw === "1" };
+    else if (t === "s" || t === "e") cells[column - 1] = { t, v: raw.includes("\\") ? raw.replace(/\\(.)/g, (_, character) => UNESCAPED[character] ?? fail("IMPORT_ARTIFACT_INVALID")) : raw };
+    else fail("IMPORT_ARTIFACT_INVALID");
+  }
+  return { index, cells };
+}
+
+class ArtifactWriter {
+  constructor(path) { this.fd = fs.openSync(path, "wx", 0o600); this.text = ""; }
+  row(row) { this.text += encodeRow(row); if (this.text.length >= 1 << 20) this.flush(); }
+  flush() { if (this.text) fs.writeFileSync(this.fd, zlib.gzipSync(this.text, { level: 1 })); this.text = ""; }
+  close() { this.flush(); fs.closeSync(this.fd); }
+}
+
+/** A workbook-shaped view of one sheet's artifact: `rows()` yields exactly what the reader yielded during analysis. */
+function openArtifact(path, mapping) {
+  if (mapping.artifact.parserVersion !== PARSER_VERSION) fail("IMPORT_ARTIFACT_STALE");
   const sheets = [];
+  sheets[mapping.sheetOrdinal] = "artifact";
+  return {
+    sheets,
+    async *rows(ordinal) {
+      if (ordinal !== mapping.sheetOrdinal) fail("IMPORT_ARTIFACT_INVALID");
+      const source = fs.createReadStream(path);
+      const gunzip = zlib.createGunzip();
+      source.once("error", (error) => gunzip.destroy(error));
+      const decoder = new StringDecoder("utf8");
+      let carry = "";
+      try {
+        for await (const chunk of source.pipe(gunzip)) {
+          const lines = (carry + decoder.write(chunk)).split("\n");
+          carry = lines.pop();
+          for (const line of lines) yield decodeRow(line);
+        }
+      } finally {
+        source.destroy();
+      }
+      if (carry + decoder.end()) fail("IMPORT_ARTIFACT_INVALID");
+    },
+    close() {},
+  };
+}
+
+// The artifact is an optimization: if it cannot be written, analysis still succeeds and reports `artifact: false`.
+async function analyze(book, limits, artifactDirectory) {
+  const sheets = [];
+  let artifact = Boolean(artifactDirectory);
+  const tryArtifact = (work) => { if (!artifact) return; try { work(); } catch { artifact = false; } };
   for (let ordinal = 0; ordinal < book.sheets.length; ordinal += 1) {
     const counters = { cells: 0, maximumRowIndex: -1, maximumColumnIndex: -1 };
     const headers = [];
     const states = [];
     const counts = [];
+    let writer;
+    tryArtifact(() => { writer = new ArtifactWriter(`${artifactDirectory}/artifact-${ordinal}.tsv.gz`); });
     for await (const row of book.rows(ordinal, counters)) {
+      tryArtifact(() => writer.row(row));
       row.cells.forEach((cell, column) => {
         if (!cell) return;
         if (row.index === 0) {
@@ -79,8 +168,9 @@ async function analyze(book, limits) {
       };
     });
     sheets.push({ ordinal, name: book.sheets[ordinal].slice(0, 255), rowCount, columnCount, columns });
+    tryArtifact(() => writer.close());
   }
-  return { sheets };
+  return { workbook: { sheets }, artifact };
 }
 
 const empty = (value) => value === undefined || value === null || value === "";
@@ -187,15 +277,17 @@ async function main() {
   const [path, mode, mappingPath, limitsPath, spillDirectory] = process.argv.slice(2);
   if (!path || !limitsPath || !spillDirectory) fail("IMPORT_ANALYZER_INVALID_INPUT");
   const limits = JSON.parse(fs.readFileSync(limitsPath, "utf8"));
-  const book = await openWorkbook(path, limits, spillDirectory);
+  const materializing = mode === "materialize" || mode === "count";
+  if (materializing && (!mappingPath || mappingPath === "-")) fail("IMPORT_ANALYZER_INVALID_INPUT");
+  const mapping = materializing ? JSON.parse(fs.readFileSync(mappingPath, "utf8")) : null;
+  const book = mapping?.artifact ? openArtifact(path, mapping) : await openWorkbook(path, limits, spillDirectory);
   try {
-    if (mode === "materialize" || mode === "count") {
-      if (!mappingPath || mappingPath === "-") fail("IMPORT_ANALYZER_INVALID_INPUT");
-      const mapping = JSON.parse(fs.readFileSync(mappingPath, "utf8"));
+    if (materializing) {
       const { rowCount, skipped } = await materialize(book, mapping, limits, mode === "materialize");
       await write(`${JSON.stringify({ ok: true, done: true, parserVersion: PARSER_VERSION, rowCount, skippedDuplicates: skipped, ...usage() })}\n`);
     } else {
-      await write(JSON.stringify({ ok: true, workbook: await analyze(book, limits), parserVersion: PARSER_VERSION, ...usage() }));
+      const { workbook, artifact } = await analyze(book, limits, mode === "analyze-artifact" ? spillDirectory : undefined);
+      await write(JSON.stringify({ ok: true, workbook, artifact, parserVersion: PARSER_VERSION, ...usage() }));
     }
   } finally {
     book.close();

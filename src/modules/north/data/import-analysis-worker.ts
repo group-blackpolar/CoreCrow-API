@@ -6,6 +6,7 @@ import { preferIdleOrganizations } from "./import-claim-fairness.js";
 import { northDatasetImportAnalysisRepository as analysisRepo } from "./import-analysis-repository.js";
 import type { DatasetImportAnalyzer } from "./import-analysis-parser.js";
 import { ImportStageClock, recordImportStage } from "./import-metrics.js";
+import { importArtifactEnabled, importArtifactPrefix, type ImportArtifact } from "./import-artifact.js";
 
 type Claimed = { id: string; organizationId: string; datasetId: string; storageKey: string; storageVersionId: string; claimToken: string; claimedBy: string; attempts: number; maxAttempts: number };
 export type DatasetImportAnalysisWorkerConfiguration = { leaseMilliseconds: number; heartbeatMilliseconds: number; retryDelayMilliseconds: number };
@@ -123,19 +124,28 @@ export class NorthDatasetImportAnalysisWorker {
 
   private async analyzeClaimed(job: Claimed, clock: ImportStageClock) {
     try {
-      const analyzed = await clock.part("parse", () => this.withHeartbeat(job, (signal) => this.analyzer.analyze({ storageKey: job.storageKey, storageVersionId: job.storageVersionId, signal })));
+      const artifactPrefix = importArtifactEnabled() ? importArtifactPrefix(job.organizationId, job.id) : undefined;
+      const analyzed = await clock.part("parse", () => this.withHeartbeat(job, (signal) => this.analyzer.analyze({ storageKey: job.storageKey, storageVersionId: job.storageVersionId, signal, artifactPrefix })));
       if (analyzed.stats) {
         clock.add("sandboxDownload", analyzed.stats.downloadMs);
         clock.add("childParse", analyzed.stats.childWallMs);
-        clock.set({ childCpuMs: analyzed.stats.childCpuMs, childMaxRssKiB: analyzed.stats.childMaxRssKiB, concurrentParts: ["sandboxDownload", "childParse"] });
+        if (analyzed.stats.artifactUploadMs !== undefined) clock.add("artifactUpload", analyzed.stats.artifactUploadMs);
+        clock.set({ childCpuMs: analyzed.stats.childCpuMs, childMaxRssKiB: analyzed.stats.childMaxRssKiB, artifactBytes: analyzed.stats.artifactBytes, concurrentParts: ["sandboxDownload", "childParse"] });
       }
-      const completed = await clock.part("persist", () => transaction(async (tx) => {
-        const result = await tx.northDatasetImportJob.updateMany({ where: { ...this.where(job), cancellationRequestedAt: null }, data: { status: "AWAITING_MAPPING", progress: 70, claimedAt: null, claimExpiresAt: null, claimedBy: null, claimToken: null } });
-        if (!result.count) return false;
-        await analysisRepo.createAnalysis(tx, { organizationId: job.organizationId, datasetId: job.datasetId, importId: job.id, parserVersion: analyzed.parserVersion, workbook: analyzed.workbook });
-        await auditRepository.append(tx, { organizationId: job.organizationId, action: "NORTH_DATASET_IMPORT_ANALYZED", targetType: "NorthDatasetImportAnalysis", targetId: job.id, metadata: { datasetId: job.datasetId, sheets: analyzed.workbook.sheets.length } });
-        return true;
-      }));
+      const artifact: ImportArtifact | undefined = analyzed.artifact && { format: 1, organizationId: job.organizationId, importId: job.id, storageVersionId: job.storageVersionId, parserVersion: analyzed.parserVersion, sheets: analyzed.artifact.sheets };
+      let completed = false;
+      try {
+        completed = await clock.part("persist", () => transaction(async (tx) => {
+          const result = await tx.northDatasetImportJob.updateMany({ where: { ...this.where(job), cancellationRequestedAt: null }, data: { status: "AWAITING_MAPPING", progress: 70, claimedAt: null, claimExpiresAt: null, claimedBy: null, claimToken: null, ...(artifact ? { artifact } : {}) } });
+          if (!result.count) return false;
+          await analysisRepo.createAnalysis(tx, { organizationId: job.organizationId, datasetId: job.datasetId, importId: job.id, parserVersion: analyzed.parserVersion, workbook: analyzed.workbook });
+          await auditRepository.append(tx, { organizationId: job.organizationId, action: "NORTH_DATASET_IMPORT_ANALYZED", targetType: "NorthDatasetImportAnalysis", targetId: job.id, metadata: { datasetId: job.datasetId, sheets: analyzed.workbook.sheets.length, artifact: Boolean(artifact) } });
+          return true;
+        }));
+      } finally {
+        // Not referenced by the job: nothing would ever delete it.
+        if (!completed) await analyzed.artifact?.discard();
+      }
       return completed ? "AWAITING_MAPPING" as const : (await this.finalizeCancellation(job) ? "CANCELLED" as const : "LEASE_LOST" as const);
     } catch (error) {
       if (error instanceof LeaseLostError || (error instanceof Error && error.name === "AbortError")) return await this.finalizeCancellation(job) ? "CANCELLED" as const : "LEASE_LOST" as const;

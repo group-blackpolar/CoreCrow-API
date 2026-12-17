@@ -20,7 +20,7 @@ export async function runImportRetention() {
       return purgeImportRecords(tx, { organizationId: policy.organizationId, olderThanDays: policy.importRetentionDays!, dryRun: false });
     });
     if (!result) return purged; // another instance is sweeping
-    await deleteImportBlobs(result.storageKeys);
+    await deleteImportBlobs(result.storageKeys, result.artifacts);
     purged += result.purged;
   }
   return purged;
