@@ -9,6 +9,7 @@ import { pipeline } from "node:stream/promises";
 import type { ObjectStorage } from "../../../infrastructure/object-storage.js";
 import { DomainError } from "../../../shared/errors.js";
 import type { DatasetImportLimits } from "./import-limits.js";
+import { openVerifiedCopy, type VerifiedCopy } from "./import-verified-copy.js";
 
 export type ParserChild = ChildProcessByStdio<null, Readable, null>;
 
@@ -19,6 +20,8 @@ export type ParserSandbox = {
   cleanup(): Promise<void>;
   /** Time spent copying the pinned object into the sandbox (T-002). */
   downloadMs: number;
+  /** Where the sandbox copy came from: object storage, or the security stage's verified local copy (T-008b). */
+  source: "storage" | "verifiedCopy";
 };
 
 /**
@@ -27,7 +30,7 @@ export type ParserSandbox = {
  */
 export async function createParserSandbox(
   storage: ObjectStorage,
-  input: { storageKey: string; storageVersionId: string; signal: AbortSignal },
+  input: { storageKey: string; storageVersionId: string; signal: AbortSignal; verifiedCopy?: VerifiedCopy },
   limits: DatasetImportLimits,
   label: string,
   unavailableCode: string,
@@ -45,7 +48,9 @@ export async function createParserSandbox(
     await mkdir(spill, { mode: 0o700 });
     await writeFile(limitsFile, JSON.stringify(limits), { mode: 0o600 });
     const downloadStarted = performance.now();
-    await pipeline(await storage.openPrivateRead(input.storageKey, input.storageVersionId), createWriteStream(file, { mode: 0o600 }), { signal: input.signal });
+    // A verified local copy is re-hashed while copied: the stream fails before the child starts if its bytes changed.
+    const source = input.verifiedCopy ? openVerifiedCopy(input.verifiedCopy.path, input.verifiedCopy) : await storage.openPrivateRead(input.storageKey, input.storageVersionId);
+    await pipeline(source, createWriteStream(file, { mode: 0o600 }), { signal: input.signal });
     const downloadMs = performance.now() - downloadStarted;
     const child = fileURLToPath(new URL("./import-analysis-child.mjs", import.meta.url));
     const reader = fileURLToPath(new URL("./xlsx-stream-reader.mjs", import.meta.url));
@@ -53,6 +58,7 @@ export async function createParserSandbox(
     const permissionArgs = [...readable.map((path) => `--allow-fs-read=${path}`), `--allow-fs-write=${spill}`];
     return {
       downloadMs,
+      source: input.verifiedCopy ? "verifiedCopy" : "storage",
       mappingPath: () => join(directory, "mapping.json"),
       async writeMapping(value) {
         const path = join(directory, "mapping.json");

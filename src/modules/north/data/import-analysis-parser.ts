@@ -3,20 +3,24 @@ import { DomainError } from "../../../shared/errors.js";
 import type { DatasetImportWorkbookAnalysis } from "./import-analysis-types.js";
 import { datasetImportLimits, type DatasetImportLimits } from "./import-limits.js";
 import { createParserSandbox } from "./import-parser-sandbox.js";
+import type { VerifiedCopy } from "./import-verified-copy.js";
+
+/** `verifiedCopy`: the security stage's approved private copy, used instead of downloading again (T-008b). */
+export type AnalyzeInput = { storageKey: string; storageVersionId: string; signal: AbortSignal; verifiedCopy?: VerifiedCopy };
 
 export type DatasetImportAnalyzer = {
-  analyze(input: { storageKey: string; storageVersionId: string; signal: AbortSignal }): Promise<{ parserVersion: string; workbook: DatasetImportWorkbookAnalysis; stats?: ParserStats }>;
+  analyze(input: AnalyzeInput): Promise<{ parserVersion: string; workbook: DatasetImportWorkbookAnalysis; stats?: ParserStats }>;
 };
 
 /** Diagnostic timings of one parser run (T-002); never part of the analysis result that is stored. */
-export type ParserStats = { downloadMs: number; childWallMs: number; childCpuMs?: number; childMaxRssKiB?: number };
+export type ParserStats = { downloadMs: number; source?: "storage" | "verifiedCopy"; childWallMs: number; childCpuMs?: number; childMaxRssKiB?: number };
 
 const MAXIMUM_ANALYSIS_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export class StreamingDatasetImportAnalyzer implements DatasetImportAnalyzer {
   constructor(private readonly storage: ObjectStorage, private readonly limits: DatasetImportLimits = datasetImportLimits()) {}
 
-  async analyze(input: { storageKey: string; storageVersionId: string; signal: AbortSignal }) {
+  async analyze(input: AnalyzeInput) {
     const sandbox = await createParserSandbox(this.storage, input, this.limits, "analysis", "IMPORT_ANALYZER_SANDBOX_UNAVAILABLE").catch((error: unknown) => {
       if (error instanceof DomainError || input.signal.aborted) throw error;
       throw new DomainError(503, "IMPORT_ANALYZER_UNAVAILABLE", "Workbook analyzer is unavailable");
@@ -45,7 +49,7 @@ export class StreamingDatasetImportAnalyzer implements DatasetImportAnalyzer {
           if (outputExceeded) return reject(new DomainError(503, "IMPORT_ANALYZER_OUTPUT_LIMIT", "Workbook analyzer response exceeded its limit"));
           try {
             const parsed = JSON.parse(Buffer.concat(output).toString("utf8")) as { ok: boolean; code?: string; parserVersion?: string; workbook?: DatasetImportWorkbookAnalysis; cpuMs?: number; maxRssKiB?: number };
-            const stats = { downloadMs: sandbox.downloadMs, childWallMs: performance.now() - childStarted, childCpuMs: parsed.cpuMs, childMaxRssKiB: parsed.maxRssKiB };
+            const stats = { downloadMs: sandbox.downloadMs, source: sandbox.source, childWallMs: performance.now() - childStarted, childCpuMs: parsed.cpuMs, childMaxRssKiB: parsed.maxRssKiB };
             if (code === 0 && parsed.ok && parsed.parserVersion && parsed.workbook) resolve({ parserVersion: parsed.parserVersion, workbook: parsed.workbook, stats });
             else reject(new DomainError(422, parsed.code ?? "IMPORT_ANALYZER_FAILED", "Workbook analysis failed"));
           } catch { reject(new DomainError(503, "IMPORT_ANALYZER_UNAVAILABLE", "Workbook analyzer is unavailable")); }

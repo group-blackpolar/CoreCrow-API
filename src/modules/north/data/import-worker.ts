@@ -13,7 +13,7 @@ import { northDatasetImportWorkerRepository as repo } from "./import-worker-repo
 import type { DatasetImportMalwareScanner } from "./import-malware-scanner.js";
 import type { DatasetImportArchiveValidator } from "./import-archive-validator.js";
 import { ImportStageClock, recordImportStage } from "./import-metrics.js";
-import { openVerifiedCopy } from "./import-verified-copy.js";
+import { openVerifiedCopy, retainVerifiedCopy } from "./import-verified-copy.js";
 
 type ClaimedJob = NonNullable<Awaited<ReturnType<typeof repo.find>>> & { claimToken: string; claimedBy: string };
 type AuditAppender = typeof auditRepository.append;
@@ -318,6 +318,7 @@ export class NorthDatasetImportWorker {
 
   private async secure(job: ClaimedJob, clock: ImportStageClock) {
     let directory: string | undefined;
+    let handedOff = false;
     try {
       directory = await mkdtemp(join(tmpdir(), "corecrow-import-security-"));
       await chmod(directory, 0o700);
@@ -350,6 +351,8 @@ export class NorthDatasetImportWorker {
         signal,
       })));
       if (!(await this.approve(job))) throw new LeaseLostError();
+      // T-008b: only an APPROVED copy is offered to the analysis lane, which re-verifies its SHA-256 while reading it.
+      handedOff = retainVerifiedCopy(job.id, { directory, path, ...verified, storageKey: job.storageKey, storageVersionId: this.immutableVersionId(job) });
       return "SECURITY_APPROVED" as const;
     } catch (error) {
       if (error instanceof LeaseLostError) {
@@ -368,7 +371,7 @@ export class NorthDatasetImportWorker {
       }
       return job.attempts >= job.maxAttempts ? "FAILED" as const : "BLOCKED" as const;
     } finally {
-      if (directory) await rm(directory, { recursive: true, force: true });
+      if (directory && !handedOff) await rm(directory, { recursive: true, force: true });
     }
   }
 }
