@@ -117,6 +117,9 @@ const catalog = {
   // Evaluations workspace (ADR 029): builder, player and results for the organization's evaluations. Renders for authenticated members;
   // all data and permissions come from the /evaluations contracts, never from this document. `kind` narrows the list to exams or forms.
   evaluation_workspace: z.object({ views: z.array(z.enum(["builder", "player", "results"])).min(1).max(3), kind: z.enum(["EXAM", "FORM"]).optional(), title: localized.optional() }).strict(),
+  // Pilot view (ADR 038): the pilot organization's metrics dashboard or alert inbox. Publishing it is what enables the pilot data for an
+  // organization: the /records/metrics and /records/alerts/inbox contracts refuse any organization without such a published view.
+  pilot_workspace: z.object({ view: z.enum(["metrics", "alerts"]), title: localized.optional() }).strict(),
   // Information-page blocks (static copy; the numbers on such a page come from bound kpi_card components, never from here).
   // Hero: eyebrow, title, body, a few chips, an optional side note and the organization logo.
   hero: z.object({

@@ -6,7 +6,8 @@
 // definition = {
 //   organization: { slug, name, description? },
 //   hideSystemHome?: boolean,                       // the empty system Home is not shown in the navigation
-//   subcategories may carry `component: { type, props }` to host a registered component in their starter panel
+//   subcategories may carry `component: { type, props }` to host a registered component in their starter panel,
+//   and `audience: { type, roles?, groupIds?, capabilities? }` (PUT /panels/:id/audience) for who sees that panel (default: all members)
 //   panelPerSubcategory?: { slug, note?: {es,en} }, // seed one published starter panel per subcategory (navigation lists only subcategories with a panel)
 //   landing: { mode: "STANDARD" | "PANEL" | "NONE" }, // PANEL needs `panelSlug: [category, subcategory, panel]`
 //   groups?: [{ name, description?, permissions?: string[] }], // authorization groups; declared permissions are converged (re-granted); extra grants are left alone, never revoked here
@@ -103,6 +104,7 @@ export async function reconcileOrganization(call, definition, log = () => {}) {
         await call("PATCH", `${base}/panels/${panel.id}/draft`, { document, message: "Provisioned from definition" }, ifMatch ? { "if-match": ifMatch } : {});
         const report = (await call("POST", `${base}/panels/${panel.id}/draft/validate`)).json;
         if (!report.valid) throw new Error(`starter panel ${wantedCategory.slug}/${wantedSub.slug} is not valid: ${JSON.stringify(report.issues)}`);
+        if (wantedSub.audience) await call("PUT", `${base}/panels/${panel.id}/audience`, wantedSub.audience);
         await call("POST", `${base}/panels/${panel.id}/publish`, undefined, { "if-match": report.etag });
         summary.panelsSeeded += 1;
       }
