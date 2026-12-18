@@ -78,8 +78,10 @@ export class NorthDatasetImportMaterializationWorker {
       if (!result.count) { lost = true; controller.abort(new LeaseLostError()); }
     }); };
     const timer = setInterval(renew, this.configuration.heartbeatMilliseconds);
-    // The work commits its own lease-fenced completion, so a trailing renewal would fail against the finished job.
-    try { const result = await work(controller.signal); if (lost) throw new LeaseLostError(); return result; }
+    // The work commits its own lease-fenced completion (it throws LeaseLostError inside that transaction when the claim is
+    // gone), so its result is authoritative. A renewal that waited on the job row during that commit then finds the job
+    // finished and sets `lost`; checking `lost` here would mislabel a published import as LEASE_LOST.
+    try { return await work(controller.signal); }
     finally { clearInterval(timer); await pending; }
   }
 
