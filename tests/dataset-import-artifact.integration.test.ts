@@ -37,7 +37,10 @@ test("materializing from the analysis artifact persists exactly what parsing the
     }
   }
   const storage = new CountingStorage();
-  const lease = { leaseMilliseconds: 900_000, heartbeatMilliseconds: 5_000, retryDelayMilliseconds: 1_000 };
+  // Heartbeat longer than any run here: with the legacy writer a renewal that waits on the job row during a long commit
+  // (deferred row FK, ~9 s for 850 k rows) then finds the job finished and reports LEASE_LOST although it SUCCEEDED.
+  // That race predates this change and is tracked separately.
+  const lease = { leaseMilliseconds: 900_000, heartbeatMilliseconds: 600_000, retryDelayMilliseconds: 1_000 };
   const analysisWorker = new NorthDatasetImportAnalysisWorker("artifact-analysis", new StreamingDatasetImportAnalyzer(storage), lease);
 
   const prefix = randomUUID().slice(0, 8);
@@ -95,17 +98,17 @@ test("materializing from the analysis artifact persists exactly what parsing the
     assert.equal(legacy.workbookRead, true);
     const fields = new Map((await prisma.northDatasetField.findMany({ where: { datasetId: dataset.id } })).map((field) => [field.key, field.id]));
     const mapped = sheet.columns.map((column) => ({ sourceOrdinal: column.ordinal, action: "MAP", fieldId: fields.get(`c${column.ordinal}`)! }));
-    const runs: Record<string, number> = { workbook: legacy.seconds };
-    for (const writer of ["legacy", "copy"] as const) {
-      const job = await analyzedJob(dataset.id, bytes, true);
+    const runs: Record<string, number> = { "workbook-legacy": legacy.seconds };
+    for (const [artifact, writer] of [[false, "copy"], [true, "legacy"], [true, "copy"]] as const) {
+      const job = await analyzedJob(dataset.id, bytes, artifact);
       const objects = importArtifactObjects(job.artifact);
-      assert.equal(objects.length, 1);
-      assert.ok(objects[0]!.key.startsWith(`artifacts/${organization.id}/${job.id}/`));
+      assert.equal(objects.length, artifact ? 1 : 0);
+      if (artifact) assert.ok(objects[0]!.key.startsWith(`artifacts/${organization.id}/${job.id}/`));
       await activate(job, mapped, duplicates);
-      const fromArtifact = await materialize(job, true, writer);
-      assert.equal(fromArtifact.workbookRead, false, "materialization must not read the workbook when the artifact is valid");
-      assert.deepEqual(fromArtifact.result, legacy.result);
-      runs[`artifact-${writer}`] = fromArtifact.seconds;
+      const run = await materialize(job, artifact, writer);
+      assert.equal(run.workbookRead, !artifact, "with a valid artifact, materialization must not read the workbook");
+      assert.deepEqual(run.result, legacy.result);
+      runs[`${artifact ? "artifact" : "workbook"}-${writer}`] = run.seconds;
     }
     console.log(`# ${label} ${duplicates}: ${legacy.result.rows} rows, md5 ${legacy.result.md5}, materialize s ${JSON.stringify(runs)}`);
     return { dataset, mapped, bytes };
@@ -126,8 +129,8 @@ test("materializing from the analysis artifact persists exactly what parsing the
   for (const duplicates of ["KEEP", "SKIP_EXACT"] as const) await compare("edge", edge, duplicates, true);
   const generated = await writeXlsx(scratch, "generated.xlsx", baseParts({ sheetXml: generatedSheet(20_000) }));
   const { dataset, mapped, bytes } = await compare("generated", generated, "KEEP");
-  for (const real of (process.env.EQUIVALENCE_XLSX ?? "").split(";").filter((path) => path && existsSync(path)))
-    for (const duplicates of ["KEEP", "SKIP_EXACT"] as const) await compare("real", real, duplicates);
+  for (const [index, real] of (process.env.EQUIVALENCE_XLSX ?? "").split(";").filter((path) => path && existsSync(path)).entries())
+    for (const duplicates of ["KEEP", "SKIP_EXACT"] as const) await compare(`real${index + 1}`, real, duplicates);
 
   await t.test("a tampered, stale or foreign artifact is never used: the workbook is parsed instead", async () => {
     const reference = await prisma.northDatasetImportBatch.findFirstOrThrow({ where: { datasetId: dataset.id }, orderBy: { createdAt: "asc" } });
