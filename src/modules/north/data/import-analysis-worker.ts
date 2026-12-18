@@ -6,8 +6,9 @@ import { preferIdleOrganizations } from "./import-claim-fairness.js";
 import { northDatasetImportAnalysisRepository as analysisRepo } from "./import-analysis-repository.js";
 import type { DatasetImportAnalyzer } from "./import-analysis-parser.js";
 import { ImportStageClock, recordImportStage } from "./import-metrics.js";
+import { takeVerifiedCopy } from "./import-verified-copy.js";
 
-type Claimed = { id: string; organizationId: string; datasetId: string; storageKey: string; storageVersionId: string; claimToken: string; claimedBy: string; attempts: number; maxAttempts: number };
+type Claimed = { id: string; organizationId: string; datasetId: string; storageKey: string; storageVersionId: string; declaredChecksum: string; declaredSize: bigint; claimToken: string; claimedBy: string; attempts: number; maxAttempts: number };
 export type DatasetImportAnalysisWorkerConfiguration = { leaseMilliseconds: number; heartbeatMilliseconds: number; retryDelayMilliseconds: number };
 class LeaseLostError extends Error {}
 
@@ -44,7 +45,7 @@ export class NorthDatasetImportAnalysisWorker {
           data: { status: "ANALYZING", attempts: { increment: 1 }, claimedAt: now, claimExpiresAt: new Date(now.getTime() + this.configuration.leaseMilliseconds), claimedBy: this.workerId, claimToken, lastErrorCode: null },
         });
         if (result.count !== 1) continue;
-        return { id: candidate.id, organizationId: candidate.organizationId, datasetId: candidate.datasetId, storageKey: candidate.storageKey, storageVersionId: candidate.storageVersionId, claimToken, claimedBy: this.workerId, attempts: candidate.attempts + 1, maxAttempts: candidate.maxAttempts } satisfies Claimed;
+        return { id: candidate.id, organizationId: candidate.organizationId, datasetId: candidate.datasetId, storageKey: candidate.storageKey, storageVersionId: candidate.storageVersionId, declaredChecksum: candidate.declaredChecksum, declaredSize: candidate.declaredSize, claimToken, claimedBy: this.workerId, attempts: candidate.attempts + 1, maxAttempts: candidate.maxAttempts } satisfies Claimed;
       }
       return null;
     });
@@ -122,12 +123,16 @@ export class NorthDatasetImportAnalysisWorker {
   }
 
   private async analyzeClaimed(job: Claimed, clock: ImportStageClock) {
+    // T-008b: reuse the security stage's approved copy when this process still holds it for exactly this object version.
+    const verifiedCopy = takeVerifiedCopy(job.id, { storageKey: job.storageKey, storageVersionId: job.storageVersionId, sha256: job.declaredChecksum, size: Number(job.declaredSize) });
     try {
-      const analyzed = await clock.part("parse", () => this.withHeartbeat(job, (signal) => this.analyzer.analyze({ storageKey: job.storageKey, storageVersionId: job.storageVersionId, signal })));
+      const analyzed = await clock.part("parse", () => this.withHeartbeat(job, (signal) => this.analyzer.analyze({ storageKey: job.storageKey, storageVersionId: job.storageVersionId, signal, verifiedCopy })));
       if (analyzed.stats) {
-        clock.add("sandboxDownload", analyzed.stats.downloadMs);
+        // "sandboxDownload" keeps meaning an object-storage read; the local re-read gets its own name.
+        const copyPart = analyzed.stats.source === "verifiedCopy" ? "verifiedCopyRead" : "sandboxDownload";
+        clock.add(copyPart, analyzed.stats.downloadMs);
         clock.add("childParse", analyzed.stats.childWallMs);
-        clock.set({ childCpuMs: analyzed.stats.childCpuMs, childMaxRssKiB: analyzed.stats.childMaxRssKiB, concurrentParts: ["sandboxDownload", "childParse"] });
+        clock.set({ childCpuMs: analyzed.stats.childCpuMs, childMaxRssKiB: analyzed.stats.childMaxRssKiB, concurrentParts: [copyPart, "childParse"] });
       }
       const completed = await clock.part("persist", () => transaction(async (tx) => {
         const result = await tx.northDatasetImportJob.updateMany({ where: { ...this.where(job), cancellationRequestedAt: null }, data: { status: "AWAITING_MAPPING", progress: 70, claimedAt: null, claimExpiresAt: null, claimedBy: null, claimToken: null } });
@@ -143,6 +148,8 @@ export class NorthDatasetImportAnalysisWorker {
       const code = error instanceof DomainError ? error.code : "IMPORT_ANALYZER_UNAVAILABLE";
       if (!(await this.finish(job, invalid ? "REJECTED" : "ANALYSIS_BLOCKED", code))) return await this.finalizeCancellation(job) ? "CANCELLED" as const : "LEASE_LOST" as const;
       return invalid ? "REJECTED" as const : job.attempts >= job.maxAttempts ? "FAILED" as const : "ANALYSIS_BLOCKED" as const;
+    } finally {
+      await verifiedCopy?.release();
     }
   }
 }

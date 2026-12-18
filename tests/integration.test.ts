@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { appendFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,6 +59,7 @@ test(
     const { datasetImportConfiguration } = await import("../src/modules/north/data/import-config.js");
     const { NorthDatasetImportWorker } = await import("../src/modules/north/data/import-worker.js");
     const { NorthDatasetImportAnalysisWorker } = await import("../src/modules/north/data/import-analysis-worker.js");
+    const { takeVerifiedCopy } = await import("../src/modules/north/data/import-verified-copy.js");
     const { NorthDatasetImportMaterializationWorker } = await import("../src/modules/north/data/import-materialization-worker.js");
     const { UnconfiguredDatasetImportMalwareScanner } = await import("../src/modules/north/data/import-malware-scanner.js");
     const { UnconfiguredDatasetImportArchiveValidator } = await import("../src/modules/north/data/import-archive-validator.js");
@@ -1356,7 +1358,13 @@ test(
         assert.equal(await new NorthDatasetImportWorker("single-read-worker", { storage: countingStorage, scanner: approvedScanner, archiveValidator: approvedArchive, configuration: workerConfiguration }).runOnce(), "SECURITY_APPROVED");
         assert.equal((await prisma.northDatasetImportJob.findUniqueOrThrow({ where: { id: singleReadJob.id } })).status, "SECURITY_APPROVED");
         assert.equal(storageReads, 1, "one object-storage read for hash, scan and archive validation");
-        assert.equal((await securityCopies()).length, copiesBefore, "the private copy is removed");
+        // T-008b: the approved copy waits for the analysis lane, bound to this job's pinned version and checksum.
+        assert.equal((await securityCopies()).length, copiesBefore + 1, "the approved copy is handed to analysis");
+        const singleRead = await prisma.northDatasetImportJob.findUniqueOrThrow({ where: { id: singleReadJob.id } });
+        const handed = takeVerifiedCopy(singleReadJob.id, { storageKey: singleRead.storageKey, storageVersionId: singleRead.storageVersionId!, sha256: singleRead.declaredChecksum, size: Number(singleRead.declaredSize) });
+        assert.ok(handed, "the copy is handed over for the exact object version");
+        await handed.release();
+        assert.equal((await securityCopies()).length, copiesBefore, "the private copy is removed once consumed");
         // Retire it so the analysis assertions below keep claiming the job they expect.
         await prisma.northDatasetImportJob.update({ where: { id: singleReadJob.id }, data: { status: "CANCELLED", progress: 100, cancellationRequestedAt: new Date(), cancelledAt: new Date(), completedAt: new Date() } });
 
@@ -1391,8 +1399,10 @@ test(
         assert.equal(replacedAfter.lastErrorCode, "IMPORT_LOCAL_COPY_MODIFIED");
         assert.equal(replacedAfter.securityApprovedAt, null);
 
+        let handedToAnalysis: { path: string; sha256: string } | undefined;
         const analysisWorker = new NorthDatasetImportAnalysisWorker("analysis-worker", {
-          async analyze() {
+          async analyze(input) {
+            handedToAnalysis = input.verifiedCopy;
             return {
               parserVersion: "test-parser",
               workbook: { sheets: [{
@@ -1406,6 +1416,9 @@ test(
           },
         }, { leaseMilliseconds: 30_000, heartbeatMilliseconds: 5_000, retryDelayMilliseconds: 60_000 });
         assert.equal(await analysisWorker.runOnce(), "AWAITING_MAPPING");
+        // T-008b: the analysis lane received the approved copy of this job and deleted it afterwards.
+        assert.equal(handedToAnalysis?.sha256, approvedJob.declaredChecksum);
+        assert.equal(existsSync(handedToAnalysis.path), false, "the handed-over copy is deleted after analysis");
         const analysis = expect(await call("GET", `/v1/organizations/${organizationId}/datasets/${dataset.id}/imports/${approvedJob.id}/analysis`, owner.cookie), 200);
         assert.equal(analysis.workbook.sheets[0].columns[0].header, "Duplicate");
         assert.equal(analysis.workbook.sheets[0].columns[1].ordinal, 1);

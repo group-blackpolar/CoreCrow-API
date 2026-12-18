@@ -4,6 +4,7 @@ import {
   datasetImportWorkerRuntimeConfiguration,
   runDatasetImportWorkerLanes,
 } from "./modules/north/data/import-worker-runtime.js";
+import { releaseAllVerifiedCopies } from "./modules/north/data/import-verified-copy.js";
 
 const shutdown = new AbortController();
 const stop = () => shutdown.abort();
@@ -26,6 +27,7 @@ try {
 } finally {
   process.removeListener("SIGINT", stop);
   process.removeListener("SIGTERM", stop);
+  await releaseAllVerifiedCopies();
   await prisma.$disconnect();
   console.info("Dataset import worker stopped");
 }
