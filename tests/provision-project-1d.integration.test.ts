@@ -72,9 +72,20 @@ test("provision-organization: Project-1D pilot is created once with least-privil
     assert.ok(!Object.values(byName).flat().includes("consents.documents.publish"), "publishing stays with OWNER/ADMIN");
   });
 
+  await t.test("ADR 038: the pilot metrics and alert inbox are this organization's own views, seen by OWNER only", async () => {
+    const navigation = status(await call("GET", `/v1/organizations/${organizationId}/navigation`, owner.cookie), 200);
+    const pilot = (navigation.categories ?? navigation).find((c: { slug: string }) => c.slug === "piloto");
+    assert.deepEqual(pilot.subcategories.map((s: { slug: string }) => s.slug), ["metricas", "alertas"]);
+    const panels = await prisma.northPanel.findMany({ where: { organizationId, subcategory: { slug: { in: ["metricas", "alertas"] } } }, include: { audienceRoles: true } });
+    assert.equal(panels.length, 2);
+    assert.ok(panels.every((p) => p.status === "PUBLISHED" && p.audienceType === "ROLES" && p.audienceRoles.map((r) => r.role).join() === "OWNER"));
+    status(await call("GET", `/v1/organizations/${organizationId}/records/metrics`, owner.cookie), 200);
+    status(await call("GET", `/v1/organizations/${organizationId}/records/alerts/inbox`, owner.cookie), 200);
+  });
+
   await t.test("second run changes nothing", async () => {
     const again = await reconcileOrganization(as(owner.cookie), def);
-    assert.deepEqual([again.organizationCreated, again.groupsCreated, again.groupPermissionsGranted], [false, 0, 0]);
+    assert.deepEqual([again.organizationCreated, again.groupsCreated, again.groupPermissionsGranted, again.panelsSeeded], [false, 0, 0, 0]);
     assert.equal(await prisma.organization.count({ where: { slug } }), 1);
     assert.equal((await groups(organizationId)).length, 3);
   });

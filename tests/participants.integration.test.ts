@@ -25,6 +25,10 @@ test("participants: passwordless device-bound sign-up through the service channe
   const { serviceAdmin } = await import("../src/modules/service-auth/admin.js");
   const { resetLimiter } = await import("../src/modules/service-auth/limiter.js");
   const { audienceOf } = await import("../src/modules/service-auth/scopes.js");
+  // @ts-expect-error plain ESM scripts without type declarations
+  const { reconcileOrganization } = await import("../scripts/lib/provision-organization-core.mjs");
+  // @ts-expect-error plain ESM scripts without type declarations
+  const project1d = (await import("../scripts/organizations/project-1d.mjs")).default;
   const app = await buildApp({ logger: false });
   await app.ready();
   t.after(async () => { await app.close(); await prisma.$disconnect(); await new Promise<void>((resolve) => smtp.close(() => resolve())); });
@@ -110,6 +114,20 @@ test("participants: passwordless device-bound sign-up through the service channe
   await t.test("ADR 038: the metrics dashboard lists participants by code with counts and attributes, never content; services are refused", async () => {
     const fresh = status(await register({ name: "Con alerta", role: "administrativo", gender: "mujer", clientIp: "203.0.113.11" }), 201);
     await prisma.simulatedAlert.create({ data: { organizationId: org, userId: fresh.user.id, deliveryStatus: "sent", deliveryChannel: "email", deliverySentAt: new Date(Date.now() + 4000) } });
+    // The pilot data exists only for an organization that publishes the pilot view: before it, and in any other organization, the API refuses.
+    for (const target of [org, bare]) {
+      errorCode(await call("GET", `/v1/organizations/${target}/records/metrics`, { ...browser, cookie }), 403, "FORBIDDEN");
+      errorCode(await call("GET", `/v1/organizations/${target}/records/alerts/inbox`, { ...browser, cookie }), 403, "FORBIDDEN");
+      errorCode(await call("POST", `/v1/organizations/${target}/records/metrics/export`, { ...browser, cookie }, { table: "summary", format: "csv" }), 403, "FORBIDDEN");
+    }
+    const orgSlug = (await prisma.organization.findUniqueOrThrow({ where: { id: org } })).slug;
+    const viewsOnly = { organization: { slug: orgSlug, name: `P1D ${prefix}` }, panelPerSubcategory: project1d.panelPerSubcategory, categories: project1d.categories };
+    await reconcileOrganization(async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+      const response = await app.inject({ method: method as "GET", url: `/v1${path}`, remoteAddress: `127.0.${200 + Math.floor(n / 250)}.${(n++ % 250) + 1}`, headers: { ...browser, cookie, ...headers }, ...(body === undefined ? {} : { payload: body as object }) });
+      if (response.statusCode >= 400) throw Object.assign(new Error(`${method} ${path} -> ${response.statusCode} ${response.body}`), { status: response.statusCode });
+      return { json: response.body ? response.json() : null, etag: (response.headers.etag as string | undefined) ?? null };
+    }, viewsOnly);
+    errorCode(await call("GET", `/v1/organizations/${bare}/records/metrics`, { ...browser, cookie }), 403, "FORBIDDEN");
     const metrics = status(await call("GET", `/v1/organizations/${org}/records/metrics`, { ...browser, cookie }), 200);
     assert.equal(metrics.totals.participants, 43);
     assert.equal(metrics.totals.registeredPublicly, 43);

@@ -1,9 +1,11 @@
+import { Prisma } from "../../lib/database.js";
+import { fail } from "../../shared/errors.js";
 import { auditRepository } from "../audit/repository.js";
 import { authorize } from "../authorization/service.js";
 import { groupsRepository } from "../authorization/groups-repository.js";
 import { consents } from "../consents/service.js";
 import { identities } from "../identity/repository.js";
-import { transaction } from "../../shared/transaction.js";
+import { transaction, type Transaction } from "../../shared/transaction.js";
 import { toCsv, toXlsx, type ExportColumn, type ExportValue } from "../north/data/export-format.js";
 import { median } from "./sus.js";
 import { CONSENT_PURPOSE, timedTasks } from "./service.js";
@@ -28,11 +30,24 @@ const perUser = (rows: { userId: string }[]) => {
   for (const row of rows) out.set(row.userId, (out.get(row.userId) ?? 0) + 1);
   return out;
 };
+/**
+ * The pilot data belongs to the organization that publishes the pilot view (a `pilot_workspace` component of that kind): any other
+ * organization is refused here, whatever permissions its people hold. Unpublishing the view turns the data off again.
+ */
+export async function requirePilotView(tx: Transaction, organizationId: string, view: "metrics" | "alerts") {
+  const [row] = await tx.$queryRaw<{ found: number }[]>(Prisma.sql`
+    SELECT 1 AS found FROM "NorthPanel" p JOIN "NorthPanelRevision" r ON r."id" = p."publishedRevisionId"
+    WHERE p."organizationId" = ${organizationId} AND p."status" = 'PUBLISHED'
+      AND jsonb_path_exists(r."document", '$.sections[*].components[*] ? (@.type == "pilot_workspace" && @.props.view == $view)', jsonb_build_object('view', ${view}::text))
+    LIMIT 1`);
+  if (!row) fail(403, "FORBIDDEN", "This organization has no pilot view");
+}
 const seconds = (from: Date, to: Date) => Math.max(0, Math.round((to.getTime() - from.getTime()) / 1000));
 
 export async function pilotMetrics(userId: string, organizationId: string, now = new Date(), trail: { action: string; metadata?: Record<string, string | number | boolean> } = { action: "record.metrics.view" }) {
   const data = await transaction(async (tx) => {
     await authorize(tx, userId, organizationId, "research.metrics.read");
+    await requirePilotView(tx, organizationId, "metrics");
     const group = await groupsRepository.named(tx, organizationId, PARTICIPANT_GROUP);
     const members = group ? await groupsRepository.membersOf(tx, organizationId, group.id) : [];
     const ids = members.map((m) => m.userId);
@@ -172,6 +187,7 @@ const INBOX_ROWS = 200;
 export async function alertInbox(userId: string, organizationId: string) {
   return transaction(async (tx) => {
     await authorize(tx, userId, organizationId, "research.metrics.read");
+    await requirePilotView(tx, organizationId, "alerts");
     const group = await groupsRepository.named(tx, organizationId, PARTICIPANT_GROUP);
     const members = group ? await groupsRepository.membersOf(tx, organizationId, group.id) : [];
     const code = new Map(members.map((m, i) => [m.userId, `P-${String(i + 1).padStart(3, "0")}`]));
