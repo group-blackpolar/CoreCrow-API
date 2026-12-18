@@ -1,3 +1,5 @@
+import { createReadStream } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import {
   AbortMultipartUploadCommand,
@@ -38,9 +40,12 @@ export interface ObjectStorage {
   inspect(key: string, versionId?: string): Promise<ObjectInspection>;
   openPrivateRead(key: string, versionId?: string): Promise<Readable>;
   assertImmutableVersioning(): Promise<void>;
-  delete(key: string): Promise<void>;
+  /** With `versionId`, permanently removes exactly that version (needs s3:DeleteObjectVersion). */
+  delete(key: string, versionId?: string): Promise<void>;
   /** Server-side write of bytes that were already validated and scanned. */
   write(input: { key: string; mime: string; bytes: Buffer }): Promise<void>;
+  /** Server-side streaming write of a local file the server produced; the store checks the SHA-256. Returns the new version. */
+  writeFile(input: { key: string; mime: string; path: string; bytes: number; sha256: string }): Promise<{ versionId: string }>;
   /** Resumable upload: the client PUTs each part to its own signed URL; the server lists and verifies parts before completing. */
   createMultipart(input: { key: string; mime: string }): Promise<{ uploadId: string }>;
   signedPart(input: { key: string; uploadId: string; partNumber: number; size: number; ttlSeconds: number }): Promise<SignedObjectRequest>;
@@ -186,6 +191,17 @@ export class S3ObjectStorage implements ObjectStorage {
     }
   }
 
+  async writeFile(input: { key: string; mime: string; path: string; bytes: number; sha256: string }) {
+    let versionId: string | undefined;
+    try {
+      ({ VersionId: versionId } = await this.client.send(new PutObjectCommand({ Bucket: this.bucket, Key: input.key, Body: createReadStream(input.path), ContentType: input.mime, ContentLength: input.bytes, ChecksumSHA256: hexToBase64(input.sha256) })));
+    } catch {
+      throw new DomainError(503, "OBJECT_STORAGE_UNAVAILABLE", "The file could not be stored");
+    }
+    if (!versionId) throw new DomainError(503, "IMPORT_STORAGE_IMMUTABILITY_UNAVAILABLE", "Stored file has no version");
+    return { versionId };
+  }
+
   async createMultipart(input: { key: string; mime: string }) {
     const created = await this.client.send(new CreateMultipartUploadCommand({ Bucket: this.bucket, Key: input.key, ContentType: input.mime }));
     if (!created.UploadId) throw new DomainError(503, "OBJECT_STORAGE_UNAVAILABLE", "Multipart upload could not be started");
@@ -221,7 +237,11 @@ export class S3ObjectStorage implements ObjectStorage {
     await this.client.send(new AbortMultipartUploadCommand({ Bucket: this.bucket, Key: input.key, UploadId: input.uploadId }));
   }
 
-  async delete(key: string) {
+  async delete(key: string, versionId?: string) {
+    if (versionId) {
+      await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key, VersionId: versionId }));
+      return;
+    }
     if (!this.purgeVersions) {
       await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
       return;
@@ -251,6 +271,7 @@ export class UnavailableObjectStorage implements ObjectStorage {
   assertImmutableVersioning(): Promise<void> { return Promise.reject(this.unavailable()); }
   delete(): Promise<void> { return Promise.reject(this.unavailable()); }
   write(): Promise<void> { return Promise.reject(this.unavailable()); }
+  writeFile(): Promise<{ versionId: string }> { return Promise.reject(this.unavailable()); }
   createMultipart(): Promise<{ uploadId: string }> { return Promise.reject(this.unavailable()); }
   signedPart(): Promise<SignedObjectRequest> { return Promise.reject(this.unavailable()); }
   listParts(): Promise<Array<{ partNumber: number; size: number; etag: string }>> { return Promise.reject(this.unavailable()); }
@@ -318,6 +339,11 @@ export class FakeObjectStorage implements ObjectStorage {
       );
   }
   async write(input: { key: string; mime: string; bytes: Buffer }) { this.put(input.key, { bytes: input.bytes, mime: input.mime, checksum: "" }); }
+  async writeFile(input: { key: string; mime: string; path: string; sha256: string }) {
+    const versionId = this.put(input.key, { bytes: await readFile(input.path), mime: input.mime, checksum: input.sha256 });
+    if (!versionId) throw new DomainError(503, "IMPORT_STORAGE_IMMUTABILITY_UNAVAILABLE", "Stored file has no version");
+    return { versionId };
+  }
   readonly uploads = new Map<string, { key: string; mime: string; parts: Map<number, Uint8Array> }>();
   private nextUpload = 1;
   async createMultipart(input: { key: string; mime: string }) {
@@ -343,8 +369,9 @@ export class FakeObjectStorage implements ObjectStorage {
     this.uploads.delete(input.uploadId);
   }
   async abortMultipart(input: { uploadId: string }) { this.uploads.delete(input.uploadId); }
-  async delete(key: string) {
+  async delete(key: string, versionId?: string) {
     if (this.failDelete) throw new DomainError(503, "OBJECT_DELETE_PENDING", "Object is inaccessible but physical deletion is pending");
+    if (versionId) { this.versions.delete(`${key}\0${versionId}`); return; }
     this.objects.delete(key);
     for (const entry of [...this.versions.keys()]) if (entry.startsWith(`${key}\0`)) this.versions.delete(entry);
   }

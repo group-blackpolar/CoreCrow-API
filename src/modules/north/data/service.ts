@@ -2,6 +2,9 @@ import { Prisma, type NorthDatasetImportStatus } from "../../../lib/database.js"
 import { evictDatasetResults } from "./query-service.js";
 import { DomainError, fail } from "../../../shared/errors.js";
 import { datasetImportStorageFromEnvironment } from "./import-storage.js";
+import { deleteImportArtifacts, importArtifactObjects } from "./import-artifact.js";
+
+type ImportArtifactObject = ReturnType<typeof importArtifactObjects>[number];
 import { transaction } from "../../../shared/transaction.js";
 import { auditRepository as audit } from "../../audit/repository.js";
 import { isNorthCapability } from "../../authorization/policy.js";
@@ -75,11 +78,11 @@ export async function purgeImportRecords(
   const cutoff = new Date(Date.now() - input.olderThanDays * 86_400_000);
   const jobs = await tx.northDatasetImportJob.findMany({
     where: { organizationId, ...(datasetId ? { datasetId } : {}), status: { in: purgeableImportStatuses }, updatedAt: { lte: cutoff }, batch: { is: null } },
-    select: { id: true, datasetId: true, storageKey: true },
+    select: { id: true, datasetId: true, storageKey: true, artifact: true },
     orderBy: { updatedAt: "asc" },
     take: IMPORT_PURGE_BATCH,
   });
-  if (input.dryRun || jobs.length === 0) return { matched: jobs.length, purged: 0, storageKeys: [] as string[] };
+  if (input.dryRun || jobs.length === 0) return { matched: jobs.length, purged: 0, storageKeys: [] as string[], artifacts: [] as ImportArtifactObject[] };
   const ids = jobs.map((job) => job.id);
   await tx.$executeRaw`SELECT set_config('corecrow.allow_dataset_erase', 'on', true)`;
   await tx.northDatasetImportJob.updateMany({ where: { id: { in: ids } }, data: { activationMappingId: null } });
@@ -90,14 +93,17 @@ export async function purgeImportRecords(
     ...(input.actorId ? { actorId: input.actorId } : {}), organizationId, action: "NORTH_DATASET_IMPORTS_PURGED", targetType: "NorthDataset", targetId: datasetId ?? organizationId,
     metadata: { purged: ids.length, olderThanDays: input.olderThanDays, automatic: !input.actorId },
   });
-  return { matched: jobs.length, purged: ids.length, storageKeys: jobs.map((job) => job.storageKey) };
+  return { matched: jobs.length, purged: ids.length, storageKeys: jobs.map((job) => job.storageKey), artifacts: jobs.flatMap((job) => importArtifactObjects(job.artifact)) };
 }
 
-/** Blobs go after the database commit and are best effort: a leftover object is harmless, a dangling row would not be. */
-export async function deleteImportBlobs(storageKeys: string[]) {
-  if (storageKeys.length === 0) return;
+/**
+ * Blobs go after the database commit and are best effort: a leftover object is harmless, a dangling row would not be.
+ * Artifacts (T-007) lose their exact version, not just get a delete marker: they are a copy of customer data.
+ */
+export async function deleteImportBlobs(storageKeys: string[], artifacts: ImportArtifactObject[] = []) {
+  if (storageKeys.length === 0 && artifacts.length === 0) return;
   const storage = datasetImportStorageFromEnvironment();
-  await Promise.allSettled(storageKeys.map(async (key) => storage.delete(key)));
+  await Promise.allSettled([...storageKeys.map(async (key) => storage.delete(key)), deleteImportArtifacts(storage, artifacts)]);
 }
 
 export const northData = {
@@ -357,7 +363,7 @@ export const northData = {
       await authorizeDataset(tx, userId, organizationId, datasetId, "north.data.manage");
       return purgeImportRecords(tx, { organizationId, datasetId, olderThanDays: input.olderThanDays, dryRun: input.dryRun, actorId: userId });
     });
-    await deleteImportBlobs(result.storageKeys);
+    await deleteImportBlobs(result.storageKeys, result.artifacts);
     return { matched: result.matched, purged: result.purged, dryRun: input.dryRun };
   },
 
@@ -375,7 +381,7 @@ export const northData = {
    * (migration 20261014130000); blobs are removed best effort after commit.
    */
   async erase(userId: string, organizationId: string, datasetId: string) {
-    const storageKeys = await transaction(async (tx) => {
+    const erased = await transaction(async (tx) => {
       const { dataset } = await authorizeDataset(tx, userId, organizationId, datasetId, "north.data.manage");
       if (dataset.status !== "ARCHIVED") fail(409, "DATASET_NOT_ARCHIVED", "Archive the dataset before erasing it");
       const dependencies = await datasetDependencies(tx, organizationId, datasetId);
@@ -384,7 +390,7 @@ export const northData = {
       if (dependencies.runningImports > 0) fail(409, "DATASET_IMPORT_RUNNING", "Wait for running imports to finish or cancel them");
       await tx.$executeRaw`SELECT set_config('corecrow.allow_dataset_erase', 'on', true)`;
       const where = { organizationId, datasetId };
-      const jobs = await tx.northDatasetImportJob.findMany({ where, select: { storageKey: true } });
+      const jobs = await tx.northDatasetImportJob.findMany({ where, select: { storageKey: true, artifact: true } });
       await tx.northDataset.update({ where: { id: datasetId }, data: { currentSchemaVersionId: null, activeRevisionId: null } });
       await tx.northDatasetImportJob.updateMany({ where, data: { activationMappingId: null } });
       await tx.northDatasetRow.deleteMany({ where });
@@ -403,10 +409,10 @@ export const northData = {
         actorId: userId, organizationId, action: "NORTH_DATASET_ERASED", targetType: "NorthDataset", targetId: datasetId,
         metadata: { slug: dataset.slug, imports: jobs.length },
       });
-      return jobs.map((job) => job.storageKey);
+      return { storageKeys: jobs.map((job) => job.storageKey), artifacts: jobs.flatMap((job) => importArtifactObjects(job.artifact)) };
     }, { timeoutMilliseconds: 120_000 });
     evictDatasetResults(organizationId, datasetId);
-    await deleteImportBlobs(storageKeys);
+    await deleteImportBlobs(erased.storageKeys, erased.artifacts);
     return null;
   },
 };

@@ -4,11 +4,14 @@ import { DomainError } from "../../../shared/errors.js";
 import type { NorthDatasetFieldType } from "../../../lib/database.js";
 import { datasetImportLimits, type DatasetImportLimits } from "./import-limits.js";
 import { createParserSandbox, type ParserSandbox } from "./import-parser-sandbox.js";
+import type { ImportArtifactRead } from "./import-artifact.js";
 
 /** Diagnostic timings of the two parser passes (T-002). `streamMs` overlaps the sink's own work (inserts). */
 export type MaterializationStats = {
   downloadMs: number; countMs: number; countChildCpuMs?: number; streamMs: number; streamChildCpuMs?: number;
   childMaxRssKiB?: number; decodeMs: number;
+  /** True when the rows came from the analysis artifact rather than the workbook (T-007 step 2). */
+  fromArtifact: boolean;
 };
 
 export type MaterializationColumn = {
@@ -45,6 +48,8 @@ export type DatasetImportMaterializer = {
       columns: MaterializationColumn[];
       duplicates?: "KEEP" | "SKIP_EXACT";
       signal: AbortSignal;
+      /** Verified artifact of this job's sheet; when it cannot be used before any row is delivered, the workbook is parsed. */
+      artifact?: ImportArtifactRead;
     },
     sink: DatasetImportMaterializationSink,
   ): Promise<{ parserVersion: string; rowCount: number; skippedDuplicates?: number; maxRssKiB?: number; stats?: MaterializationStats }>;
@@ -61,12 +66,28 @@ export class StreamingDatasetImportMaterializer implements DatasetImportMaterial
   ) {}
 
   async materialize(input: Parameters<DatasetImportMaterializer["materialize"]>[0], sink: DatasetImportMaterializationSink) {
-    const sandbox = await createParserSandbox(this.storage, input, this.limits, "materialization", "IMPORT_MATERIALIZER_SANDBOX_UNAVAILABLE").catch((error: unknown) => {
-      if (error instanceof DomainError || input.signal.aborted) throw error;
+    if (input.artifact) {
+      let delivered = 0;
+      try {
+        return await this.pass(input, { ...sink, rows: (batch) => { delivered += batch.length; return sink.rows(batch); } }, input.artifact);
+      } catch (error) {
+        // Missing, unverifiable or stale artifact: the workbook is the source of truth. Once rows went out, errors stand.
+        if (delivered || input.signal.aborted || !(error instanceof DomainError && error.code.startsWith("IMPORT_ARTIFACT_"))) throw error;
+      }
+    }
+    return this.pass(input, sink);
+  }
+
+  private async pass(input: Parameters<DatasetImportMaterializer["materialize"]>[0], sink: DatasetImportMaterializationSink, artifact?: ImportArtifactRead) {
+    const source = artifact ? { storageKey: artifact.key, storageVersionId: artifact.versionId, signal: input.signal, expected: artifact } : input;
+    const sandbox = await createParserSandbox(this.storage, source, this.limits, "materialization", "IMPORT_MATERIALIZER_SANDBOX_UNAVAILABLE").catch((error: unknown) => {
+      if (input.signal.aborted) throw error;
+      if (artifact) throw new DomainError(503, "IMPORT_ARTIFACT_UNAVAILABLE", "Import artifact is unavailable");
+      if (error instanceof DomainError) throw error;
       throw new DomainError(503, "IMPORT_MATERIALIZER_UNAVAILABLE", "Workbook materializer is unavailable");
     });
     try {
-      const mappingPath = await sandbox.writeMapping({ sheetOrdinal: input.sheetOrdinal, headerRow: input.headerRow, duplicates: input.duplicates ?? "KEEP", columns: input.columns });
+      const mappingPath = await sandbox.writeMapping({ sheetOrdinal: input.sheetOrdinal, headerRow: input.headerRow, duplicates: input.duplicates ?? "KEEP", columns: input.columns, ...(artifact ? { artifact: { parserVersion: artifact.parserVersion } } : {}) });
       const decode = { ms: 0 };
       let countMs = 0;
       let counted: Awaited<ReturnType<StreamingDatasetImportMaterializer["run"]>> | undefined;
@@ -82,7 +103,7 @@ export class StreamingDatasetImportMaterializer implements DatasetImportMaterial
       if (counted && (streamed.rowCount !== counted.rowCount || streamed.skippedDuplicates !== counted.skippedDuplicates)) throw new DomainError(503, "IMPORT_MATERIALIZER_UNAVAILABLE", "Workbook materializer is unavailable");
       const stats: MaterializationStats = {
         downloadMs: sandbox.downloadMs, countMs, countChildCpuMs: counted?.cpuMs, streamMs, streamChildCpuMs: streamed.cpuMs,
-        childMaxRssKiB: Math.max(counted?.maxRssKiB ?? 0, streamed.maxRssKiB ?? 0) || undefined, decodeMs: decode.ms,
+        childMaxRssKiB: Math.max(counted?.maxRssKiB ?? 0, streamed.maxRssKiB ?? 0) || undefined, decodeMs: decode.ms, fromArtifact: Boolean(artifact),
       };
       return { ...streamed, stats };
     } finally {

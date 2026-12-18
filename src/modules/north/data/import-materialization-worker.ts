@@ -11,6 +11,7 @@ import { DatasetCopyWriter, LeaseLostError, sweepUnpublishedBatch } from "./impo
 import { datasetImportLimits } from "./import-limits.js";
 import { assertAppendAllowed } from "./import-append-policy.js";
 import { ImportStageClock, measurePrismaWait, recordImportStage } from "./import-metrics.js";
+import { importArtifactEnabled, importArtifactFor } from "./import-artifact.js";
 
 type Claimed = {
   id: string; organizationId: string; datasetId: string; storageKey: string; storageVersionId: string;
@@ -106,7 +107,10 @@ export class NorthDatasetImportMaterializationWorker {
       // An import that already has staged rows is always finished by the writer that started it.
       const staged = await tx.northDatasetImportBatch.findFirst({ where: { importId: job.id, state: "STAGING" }, select: { id: true } });
       const writer = staged ? "copy" as const : this.configuration.writer ?? (process.env.NORTH_IMPORT_WRITER === "copy" ? "copy" as const : "legacy" as const);
-      return { mapping, definitions, activeFields, created, columns, duplicates, writer };
+      // T-007 step 2: the analysis artifact of the mapped sheet, only if its identity is exactly this job's.
+      const stored = importArtifactEnabled() ? await tx.northDatasetImportJob.findUnique({ where: { id: job.id }, select: { artifact: true } }) : null;
+      const artifact = importArtifactFor(stored?.artifact, job, mapping.sheetOrdinal);
+      return { mapping, definitions, activeFields, created, columns, duplicates, writer, artifact };
     });
   }
 
@@ -158,7 +162,7 @@ export class NorthDatasetImportMaterializationWorker {
     if (stats.countMs) clock.add("countPass", stats.countMs);
     clock.add("streamPass", stats.streamMs);
     clock.add("decodeChildOutput", stats.decodeMs);
-    clock.set({ childCpuMs: (stats.countChildCpuMs ?? 0) + (stats.streamChildCpuMs ?? 0), childMaxRssKiB: stats.childMaxRssKiB });
+    clock.set({ childCpuMs: (stats.countChildCpuMs ?? 0) + (stats.streamChildCpuMs ?? 0), childMaxRssKiB: stats.childMaxRssKiB, fromArtifact: stats.fromArtifact });
   }
 
   /**
@@ -186,7 +190,7 @@ export class NorthDatasetImportMaterializationWorker {
       await tx.$executeRaw`SET CONSTRAINTS "NorthDatasetRow_batch_fkey" DEFERRED`;
       const materializeStarted = performance.now();
       const parsed = await this.materializer.materialize(
-        { storageKey: job.storageKey, storageVersionId: job.storageVersionId, sheetOrdinal: plan.mapping.sheetOrdinal, headerRow: plan.mapping.headerRow, columns: plan.columns, duplicates: plan.duplicates, signal },
+        { storageKey: job.storageKey, storageVersionId: job.storageVersionId, sheetOrdinal: plan.mapping.sheetOrdinal, headerRow: plan.mapping.headerRow, columns: plan.columns, duplicates: plan.duplicates, signal, artifact: plan.artifact },
         {
           // Only called when a validating pass runs first (NORTH_IMPORT_VALIDATE_BEFORE_WRITE=true): a cross-check.
           async begin(summary) { announced = summary.rowCount; },
@@ -227,7 +231,7 @@ export class NorthDatasetImportMaterializationWorker {
     const { sheetOrdinal, headerRow, id: mappingVersionId } = plan.mapping;
     const writer = await clock.part("stagingOpen", () => DatasetCopyWriter.open(job, { mappingVersionId, sheetOrdinal, headerRow, columns, duplicates }));
     try {
-      const parsed = await clock.part("materialize", () => this.materializer.materialize({ storageKey: job.storageKey, storageVersionId: job.storageVersionId, sheetOrdinal, headerRow, columns, duplicates, signal }, { rows: (batch) => writer.rows(batch) }));
+      const parsed = await clock.part("materialize", () => this.materializer.materialize({ storageKey: job.storageKey, storageVersionId: job.storageVersionId, sheetOrdinal, headerRow, columns, duplicates, signal, artifact: plan.artifact }, { rows: (batch) => writer.rows(batch) }));
       this.recordParser(clock, parsed.stats);
       const rows = await clock.part("stagingFinish", () => writer.finish());
       if (parsed.rowCount !== rows) throw new DomainError(503, "IMPORT_MATERIALIZER_UNAVAILABLE", "Workbook materializer is unavailable");

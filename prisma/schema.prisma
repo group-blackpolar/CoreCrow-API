@@ -860,6 +860,8 @@ model NorthDatasetImportJob {
   materializationAttempts Int                          @default(0)
   /// Per-stage worker measurements (Data Engine V2 T-002): diagnostic only, never returned by the API.
   stageMetrics            Json?
+  /// Normalized row artifact of the analysis (Data Engine V2 T-007): object keys, versions and SHA-256, never returned by the API.
+  artifact                Json?
   createdAt               DateTime                     @default(now())
   updatedAt               DateTime                     @updatedAt
   organization            Organization                 @relation(fields: [organizationId], references: [id], onDelete: Restrict)
